@@ -7,12 +7,17 @@ const fs = require('fs')
 const crypto = require('crypto')
 const { PrismaClient } = require('./generated/prisma')
 const { createBillingRouter } = require('./modules/billing.cjs')
-const { createAuthRouter, requireAuth, requireRole, validateProductionAuthConfig } = require('./modules/auth.cjs')
+const { createAuthRouter, requireAuth, requireRole, validateProductionAuthConfig, setPrismaClient } = require('./modules/auth.cjs')
 const { createLettersRouter } = require('./modules/letters.cjs')
 const { createLetterTemplatesRouter } = require('./modules/letterTemplates.cjs')
+const { createDocumentsRouter, createAuditMiddleware, resolveDocumentNumber, normalizeDirection } = require('./modules/documents.cjs')
+const { createUsersRouter } = require('./modules/users.cjs')
 
 const app = express()
 const prisma = new PrismaClient()
+
+// Inject prisma into auth module for DB-managed user login
+setPrismaClient(prisma)
 const PORT = Number(process.env.PORT || 3001)
 const QUOTATION_STATUSES = ['Draft', 'Sent', 'Follow Up', 'Approved', 'Rejected', 'Revised']
 const configuredOrigins = (process.env.CORS_ORIGINS || '')
@@ -55,18 +60,23 @@ app.get('/uploads/:filename', requireAuth({ allowQueryToken: true }), async (req
       return res.status(400).json({ error: 'Akses file di luar direktori tidak diizinkan.' })
     }
 
-    const [qAtt, poAtt, payAtt, asset, letterTpl] = await Promise.all([
+    const [qAtt, poAtt, payAtt, asset, letterTpl, libDoc] = await Promise.all([
       prisma.quotationAttachment.findFirst({ where: { filename: safeName } }),
       prisma.purchaseOrderAttachment.findFirst({ where: { filename: safeName } }),
       prisma.paymentAttachment.findFirst({ where: { filename: safeName } }),
       prisma.asset.findFirst({ where: { filename: safeName } }),
       prisma.letterTemplate.findFirst({ where: { storedFilename: safeName } }),
+      prisma.libraryDocument.findFirst({ where: { filename: safeName } }),
     ])
+    if (libDoc?.confidential && !['ADMIN', 'FINANCE'].includes(req.user?.role)) {
+      return res.status(403).json({ error: 'Dokumen ini bersifat rahasia dan hanya dapat diakses oleh Admin atau Finance.' })
+    }
     const record =
       qAtt ||
       poAtt ||
       payAtt ||
       asset ||
+      (libDoc ? { name: libDoc.originalName, mimeType: libDoc.mimeType } : null) ||
       (letterTpl ? { name: letterTpl.originalFilename, mimeType: letterTpl.mimeType } : null)
     if (!record) {
       return res.status(404).json({ error: 'File lampiran tidak ditemukan.' })
@@ -153,7 +163,7 @@ function buildItemPayload(item, index) {
   const unitPrice = Number(item?.unitPrice)
   const discount = Number(item?.discount ?? 0)
   const taxRate = Number(item?.taxRate ?? 0)
-  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000000) badRequest(`Jumlah item ${index + 1} harus bilangan bulat positif.`)
+  if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 1000000) badRequest(`Jumlah item ${index + 1} harus bilangan bulat minimal 0.`)
   if (![unitPrice, discount, taxRate].every(Number.isFinite) || unitPrice < 0 || discount < 0 || taxRate < 0 || taxRate > 1000) badRequest(`Harga, diskon, atau pajak item ${index + 1} tidak valid.`)
   const subtotalBase = quantity * unitPrice - discount
   if (!Number.isFinite(subtotalBase) || discount > quantity * unitPrice) badRequest(`Diskon item ${index + 1} tidak boleh melebihi nilai item.`)
@@ -223,11 +233,13 @@ function buildQuotationPayload(body, existing = null) {
     taxManualAmount,
     signatureImage: body?.signatureImage !== undefined ? (safeString(body.signatureImage, '').trim() || null) : (existing?.signatureImage ?? null),
     stampImage: body?.stampImage !== undefined ? (safeString(body.stampImage, '').trim() || null) : (existing?.stampImage ?? null),
+    logoImage: body?.logoImage !== undefined ? (safeString(body.logoImage, '').trim() || null) : (existing?.logoImage ?? null),
     type: body?.type !== undefined ? normalizeType(body.type) : (existing?.type || 'Barang & Jasa'),
     status: body?.status !== undefined ? normalizeStatus(body.status) : (existing?.status || 'Draft'),
     title: body?.title !== undefined ? (safeString(body.title, '').trim() || null) : (existing?.title ?? null),
     validUntil,
     notes: body?.notes !== undefined ? (safeString(body.notes, '').trim() || null) : (existing?.notes ?? null),
+    info: body?.info !== undefined ? (safeString(body.info, '').trim() || null) : (existing?.info ?? null),
     followUpDate: body?.followUpDate !== undefined ? (safeString(body.followUpDate, '').trim() || null) : (existing?.followUpDate ?? null),
     followUpStatus: body?.followUpStatus !== undefined ? (safeString(body.followUpStatus, 'Belum dijadwalkan').trim() || 'Belum dijadwalkan') : (existing?.followUpStatus || 'Belum dijadwalkan'),
     followUpNotes: body?.followUpNotes !== undefined ? (safeString(body.followUpNotes, '').trim() || null) : (existing?.followUpNotes ?? null),
@@ -320,10 +332,14 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api/auth', createAuthRouter())
 app.use('/api', requireAuth())
+app.use('/api', createAuditMiddleware(prisma))
+app.use('/api', createDocumentsRouter(prisma))
 
-app.get('/api/quotations', async (_req, res) => {
+app.get('/api/quotations', async (req, res) => {
   try {
+    const direction = req.query?.direction ? normalizeDirection(String(req.query.direction), '') : ''
     const quotations = await prisma.quotation.findMany({
+      where: direction ? { direction } : undefined,
       include: quotationInclude,
       orderBy: { createdAt: 'desc' },
     })
@@ -353,7 +369,16 @@ app.get('/api/quotations/:id', async (req, res) => {
 
 app.post('/api/quotations', async (req, res) => {
   try {
-    const payload = buildQuotationPayload(req.body)
+    const direction = normalizeDirection(req.body?.direction, 'OUT')
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      req.body.number = await resolveDocumentNumber(prisma, {
+        type: 'QUOTATION',
+        direction,
+        date: req.body.date,
+        number: typeof req.body.number === 'string' ? req.body.number : '',
+      })
+    }
+    const payload = { ...buildQuotationPayload(req.body), direction }
 
     if (!payload.number) {
       return res.status(400).json({ error: 'Nomor quotation wajib diisi' })
@@ -387,7 +412,14 @@ app.put('/api/quotations/:id', async (req, res) => {
       return res.status(404).json({ error: 'Quotation tidak ditemukan.' })
     }
 
-    const payload = buildQuotationPayload(req.body, existing)
+    const payload = {
+      ...buildQuotationPayload(req.body, existing),
+      direction: req.body?.direction !== undefined ? normalizeDirection(req.body.direction, existing.direction || 'OUT') : (existing.direction || 'OUT'),
+    }
+    if (payload.direction !== existing.direction) {
+      const linked = await prisma.quotation.findUnique({ where: { id: existing.id }, select: { _count: { select: { purchaseOrders: true, invoices: true } } } })
+      if (linked._count.purchaseOrders || linked._count.invoices) return res.status(409).json({ error: 'Arah quotation yang sudah terhubung ke PO atau invoice tidak dapat diubah.' })
+    }
 
     const quotation = await prisma.quotation.update({
       where: { id: req.params.id },
@@ -597,8 +629,7 @@ app.delete('/api/assets/:id', requireRole('ADMIN'), async (req, res) => {
 app.use('/api', (req, _res, next) => {
   req.prisma = prisma
   next()
-}, createLettersRouter(), createLetterTemplatesRouter(), createBillingRouter())
-
+}, createLettersRouter(), createLetterTemplatesRouter(), createBillingRouter(), createUsersRouter(prisma))
 app.use((error, _req, res, _next) => {
   if (error instanceof multer.MulterError) {
     return res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Ukuran file maksimal 10 MB.' : 'File tidak dapat diproses.' })
@@ -626,6 +657,26 @@ app.listen(PORT, (error) => {
   }
   console.log(`Backend berjalan di http://localhost:${PORT}`)
   console.log(`Health check: http://localhost:${PORT}/api/health`)
+  require('./modules/backup-scheduler.cjs').startBackupScheduler()
+  const { hashPassword } = require('./modules/users.cjs')
+  const defaultAdminUser = (process.env.AUTH_ADMIN_USERNAME || 'admin').trim().toLowerCase()
+  const defaultAdminPass = process.env.AUTH_ADMIN_PASSWORD
+  prisma.user.findFirst({ where: { username: { equals: defaultAdminUser, mode: 'insensitive' } } })
+    .then(async (exists) => {
+      if (!exists && defaultAdminPass) {
+        await prisma.user.create({
+          data: {
+            fullName: 'Administrator',
+            username: defaultAdminUser,
+            passwordHash: hashPassword(defaultAdminPass),
+            role: 'ADMIN',
+            status: 'ACTIVE',
+          },
+        })
+        console.log(`[AUTH] Admin user '${defaultAdminUser}' disinkronkan ke database.`)
+      }
+    })
+    .catch(() => {})
 })
 
 process.on('SIGINT', async () => {

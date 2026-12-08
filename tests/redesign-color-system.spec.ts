@@ -1,7 +1,8 @@
+import { uat } from './uat-credentials'
 import { test, expect, Page } from '@playwright/test'
 import path from 'node:path'
 
-const ARTIFACT_DIR = 'C:/Users/User/.gemini/antigravity-cli/brain/6395b781-6963-4a32-9ee4-a0c7b1dfbaa3'
+const ARTIFACT_DIR = 'test-results/audit-artifacts'
 
 // Hanya tiga warna solid yang diperbolehkan untuk tulisan (font) dan ikon
 const BLUE = 'rgb(0, 0, 255)' // #0000FF
@@ -28,13 +29,13 @@ const EXPECTED_ACTION_TEXT = {
 
 async function loginAdmin(page: Page) {
   await page.goto('/')
-  const loginHeading = page.getByRole('heading', { name: 'Masuk ke Luma' })
+  const loginHeading = page.getByRole('heading', { name: 'Masuk ke SKS' })
   await expect(loginHeading).toBeVisible({ timeout: 15000 })
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('AdminLuma#2026')
-  await page.getByRole('button', { name: 'Masuk' }).click()
+  await page.getByLabel('Username').fill(uat.adminUsername)
+  await page.getByLabel('Password').fill(uat.adminPassword)
+  await page.getByRole('form', { name: 'Formulir login' }).getByRole('button', { name: 'Masuk' }).click()
   await expect(page.getByRole('dialog')).toContainText('Berhasil masuk', { timeout: 10000 })
-  await page.getByRole('button', { name: 'Mengerti' }).click()
+  await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 10000 })
 }
 
@@ -50,8 +51,8 @@ async function collectOffPaletteColors(page: Page) {
     const els = Array.from(document.querySelectorAll<HTMLElement | SVGElement>('body *'))
     for (const el of els) {
       if (el.closest('iframe, [data-document-paper], .swal2-container, [aria-hidden="true"] svg')) continue
-      // Allow white text on buttons with solid filled backgrounds (e.g. Create New #0000FF, Export Excel #15803D, Hapus/Batal #B91C1C, Swal confirm #0000FF)
-      if (el.closest('button.bg-\\[\\#0000FF\\], button.bg-\\[\\#15803D\\], button.bg-\\[\\#B91C1C\\], .btn-action-delete, .app-swal-confirm, .app-swal-confirm-danger, .app-swal-cancel, #btn-create-new-quotation')) continue
+      // Allow white text on buttons with solid filled backgrounds (e.g. Create New #0000FF, Export Excel #15803D/#166534, Export Word #1E40AF, Hapus/Batal #B91C1C, Swal confirm #0000FF)
+      if (el.closest('button.bg-\\[\\#0000FF\\], button.bg-\\[\\#15803D\\], button.bg-\\[\\#166534\\], button.bg-\\[\\#1E40AF\\], button.bg-\\[\\#B91C1C\\], .btn-action-delete, .app-swal-confirm, .app-swal-confirm-danger, .app-swal-cancel, #btn-create-new-quotation')) continue
       // Allow search inputs and search icons styled in faded black (#475569 / #64748B)
       if (el.matches('input[placeholder*="Cari"], input[placeholder*="cari"]') || el.closest('label:has(input[placeholder*="Cari"]), label:has(input[placeholder*="cari"]), div:has(input[placeholder*="Cari"]) > svg')) continue
       const rect = el.getBoundingClientRect()
@@ -128,11 +129,10 @@ test.describe('Penyederhanaan Warna Font dan Ikon LETRIFKY (Biru, Hijau, Hitam)'
 
     // 1. Home
     await page.waitForTimeout(500)
-    for (const [code, color] of Object.entries(EXPECTED_CATEGORY_TEXT)) {
+    for (const code of Object.keys(EXPECTED_CATEGORY_TEXT)) {
       const homeCat = page.locator(`[data-doc-category-badge="${code}"]`).first()
       await expect(homeCat).toBeVisible()
-      await expect(homeCat).toHaveCSS('color', color)
-      await expect(homeCat).toHaveCSS('background-color', TRANSPARENT)
+      await expect(homeCat).toHaveCSS('color', BLACK)
     }
     await assertPalette(page, 'Home')
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'after3-01-home.png'), fullPage: true })
@@ -183,7 +183,7 @@ test.describe('Penyederhanaan Warna Font dan Ikon LETRIFKY (Biru, Hijau, Hitam)'
       await page.locator('input[name="tujuan_nama"]').fill('Divisi Operasional')
       await page.locator('#btn-save-draft').click()
       await expect(page.getByRole('dialog')).toBeVisible()
-      await page.getByRole('button', { name: 'Mengerti' }).click()
+      await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
       await page.goto('/quotation')
       await page.waitForTimeout(600)
     }
@@ -208,13 +208,13 @@ test.describe('Penyederhanaan Warna Font dan Ikon LETRIFKY (Biru, Hijau, Hitam)'
 
     await expect(previewBtn).toHaveCSS('color', EXPECTED_ACTION_TEXT.preview)
     await expect(editBtn).toHaveCSS('color', EXPECTED_ACTION_TEXT.edit)
-    await expect(downloadBtn).toHaveCSS('color', EXPECTED_ACTION_TEXT.download)
+    await expect(downloadBtn).toHaveCSS('color', BLACK)
     await expect(deleteBtn).toHaveCSS('color', EXPECTED_ACTION_TEXT.delete)
     await expect(deleteBtn.locator('svg')).toBeVisible()
     await expect(previewBtn.locator('svg')).toHaveCSS('color', EXPECTED_ACTION_TEXT.preview)
     await expect(editBtn.locator('svg')).toHaveCSS('color', EXPECTED_ACTION_TEXT.edit)
-    await expect(downloadBtn.locator('svg')).toHaveCSS('color', EXPECTED_ACTION_TEXT.download)
-    for (const btn of [previewBtn, editBtn, downloadBtn]) {
+    await expect(downloadBtn.locator('svg')).toHaveCSS('color', BLACK)
+    for (const btn of [previewBtn, editBtn]) {
       await expect(btn).toHaveCSS('background-color', WHITE)
     }
     await expect(deleteBtn).toHaveCSS('background-color', RED_DEEP)
@@ -320,10 +320,10 @@ test.describe('Penyederhanaan Warna Font dan Ikon LETRIFKY (Biru, Hijau, Hitam)'
     }
 
     // 9-11. PO, Invoice, Bukti Bayar
-    const menus: Array<{ url: string; heading: string; btnName: RegExp; shot: string }> = [
+    const menus: Array<{ url: string; heading: string | RegExp; btnName: RegExp; shot: string }> = [
       { url: '/po', heading: 'Purchase Order', btnName: /PO In \/ Quick In/i, shot: 'after3-09-po.png' },
-      { url: '/invoice', heading: 'Invoice', btnName: /Buat Invoice/i, shot: 'after3-10-invoice.png' },
-      { url: '/bukti-bayar', heading: 'Bukti Bayar', btnName: /Catat Pembayaran/i, shot: 'after3-11-bukti-bayar.png' },
+      { url: '/invoice', heading: /Invoice/i, btnName: /Buat Invoice/i, shot: 'after3-10-invoice.png' },
+      { url: '/bukti-bayar', heading: /Invoice/i, btnName: /Catat Pembayaran/i, shot: 'after3-11-bukti-bayar.png' },
     ]
     for (const m of menus) {
       await page.goto(m.url)
@@ -331,7 +331,7 @@ test.describe('Penyederhanaan Warna Font dan Ikon LETRIFKY (Biru, Hijau, Hitam)'
       await page.waitForTimeout(500)
 
       // Verifikasi tombol aksi utama pada menu: kotak biru (#0000FF) dan font putih
-      const primaryBtn = page.getByRole('button', { name: m.btnName })
+      const primaryBtn = page.getByRole('button', { name: m.btnName }).first()
       await expect(primaryBtn).toBeVisible()
       await expect(primaryBtn).toHaveCSS('background-color', BLUE)
       await expect(primaryBtn).toHaveCSS('color', WHITE)

@@ -45,18 +45,21 @@ model Quotation {
 
   signatureImage String?
   stampImage     String?
+  logoImage      String?
 
   type           String  @default("Barang & Jasa")
   status         String  @default("Draft")
   title          String?
   validUntil     String?
   notes          String?
+  info           String?
   followUpDate   String?
   followUpStatus String  @default("Belum dijadwalkan")
   followUpNotes  String?
 
   pdfUrl     String?
   templateId String?
+  direction  String  @default("OUT")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -111,11 +114,13 @@ model PurchaseOrder {
   notes         String?
   source        String   @default("MANUAL")
   legacyLocalId String?  @unique
+  direction     String   @default("IN")
   quotationId   String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   quotation       Quotation?                @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  items           PurchaseOrderItem[]
   invoices        Invoice[]
   attachments     PurchaseOrderAttachment[]
   letterDocuments LetterDocument[]
@@ -123,6 +128,26 @@ model PurchaseOrder {
   @@index([quotationId])
   @@index([date])
   @@index([status])
+}
+
+model PurchaseOrderItem {
+  id              String   @id @default(uuid())
+  purchaseOrderId String
+  description     String
+  quantity        Int
+  unit            String   @default("pcs")
+  unitPrice       Decimal  @db.Decimal(18, 2)
+  discount        Decimal  @default(0) @db.Decimal(18, 2)
+  taxRate         Decimal  @default(0) @db.Decimal(5, 2)
+  subtotal        Decimal  @db.Decimal(18, 2)
+  taxAmount       Decimal  @default(0) @db.Decimal(18, 2)
+  total           Decimal  @db.Decimal(18, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseOrderId])
 }
 
 model PurchaseOrderAttachment {
@@ -154,6 +179,7 @@ model Invoice {
   notes           String?
   purchaseOrderId String?
   quotationId     String?
+  direction       String    @default("OUT")
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -204,7 +230,7 @@ model Payment {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
-  invoice     Invoice                @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  invoice     Invoice                @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   attachments PaymentAttachment[]
   history     PaymentStatusHistory[]
 
@@ -298,3 +324,101 @@ model LetterTemplate {
 }
 
 
+
+model User {
+  id           String   @id @default(uuid())
+  fullName     String
+  username     String   @unique
+  passwordHash String
+  role         String   @default("USER")
+  status       String   @default("ACTIVE")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([username])
+  @@index([role, status])
+}
+
+model DocumentSequence {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  lastValue Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  entityType   String
+  entityId     String?
+  entityNumber String?
+  action       String
+  actor        String
+  actorRole    String
+  changes      Json?
+  createdAt    DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([createdAt])
+}
+
+model Party {
+  id        String   @id @default(uuid())
+  type      String
+  name      String
+  address   String?
+  city      String?
+  email     String?
+  phone     String?
+  taxId     String?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([type, name])
+  @@index([name])
+}
+
+model PriceItem {
+  id          String   @id @default(uuid())
+  description String   @unique
+  unit        String   @default("pcs")
+  unitPrice   Decimal  @db.Decimal(18, 2)
+  taxRate     Decimal  @default(0) @db.Decimal(5, 2)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model LibraryDocument {
+  id              String    @id @default(uuid())
+  category        String
+  direction       String?
+  title           String
+  number          String?
+  partyName       String    @default("")
+  documentDate    DateTime?
+  status          String    @default("Aktif")
+  notes           String?
+  tags            String[]  @default([])
+  confidential    Boolean   @default(false)
+  systemManaged   Boolean   @default(false)
+  searchText      String    @default("")
+  originalName    String
+  filename        String    @unique
+  mimeType        String
+  size            Int
+  url             String
+  retainUntil     DateTime?
+  uploadedBy      String?
+  quotationId     String?
+  purchaseOrderId String?
+  invoiceId       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([category, documentDate])
+  @@index([partyName])
+  @@index([quotationId])
+  @@index([purchaseOrderId])
+  @@index([invoiceId])
+}

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { X, Upload, FileText, CheckCircle2, AlertCircle } from 'lucide-react'
 import { apiUrl } from '@/utils/billingApi'
 import { closeNotification, showError, showLoading, showSuccess } from '@/utils/notifications'
@@ -24,6 +24,9 @@ interface UploadTemplateModalProps {
   isOpen: boolean
   onClose: () => void
   onSuccess: (newTemplate: UploadedTemplateRecord) => void
+  initialLetterType?: string
+  lockLetterType?: boolean
+  purposeLabel?: string
 }
 
 const LETTER_TYPE_OPTIONS = [
@@ -33,15 +36,19 @@ const LETTER_TYPE_OPTIONS = [
   { value: 'SURAT_PERJANJIAN_JUAL_BELI', label: 'Surat Perjanjian Jual Beli' },
 ]
 
-export default function UploadTemplateModal({ isOpen, onClose, onSuccess }: UploadTemplateModalProps) {
+export default function UploadTemplateModal({ isOpen, onClose, onSuccess, initialLetterType = 'SURAT_PENAWARAN', lockLetterType = false, purposeLabel }: UploadTemplateModalProps) {
   const [name, setName] = useState('')
-  const [letterType, setLetterType] = useState('SURAT_PENAWARAN')
+  const [letterType, setLetterType] = useState(initialLetterType)
   const [description, setDescription] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (isOpen) setLetterType(initialLetterType)
+  }, [initialLetterType, isOpen])
 
   if (!isOpen) return null
 
@@ -172,10 +179,10 @@ export default function UploadTemplateModal({ isOpen, onClose, onSuccess }: Uplo
             </span>
             <div>
               <h2 id="upload-template-title" className="text-[1.9rem] font-semibold leading-[1.35] text-[#000000]">
-                Tambah Template Surat Baru
+                {purposeLabel ? `Tambah Template ${purposeLabel}` : 'Tambah Template Surat Baru'}
               </h2>
               <p className="mt-4 text-[1.35rem] font-normal leading-[1.5] text-[#000000]">
-                Unggah template resmi dari komputer dan tentukan kategorinya.
+                {purposeLabel ? `Template ini akan digunakan sebagai pilihan opsional untuk ${purposeLabel}.` : 'Unggah template resmi dari komputer dan tentukan kategorinya.'}
               </p>
             </div>
           </div>
@@ -230,6 +237,7 @@ export default function UploadTemplateModal({ isOpen, onClose, onSuccess }: Uplo
               id="select-letter-type"
               value={letterType}
               onChange={(e) => setLetterType(e.target.value)}
+              disabled={lockLetterType}
               className="h-[4.2rem] w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] leading-[1.4] text-[#000000] transition-colors focus:border-[#0000FF] focus:outline-none focus:ring-2 focus:ring-[#E2E8F0]"
             >
               {LETTER_TYPE_OPTIONS.map((opt) => (

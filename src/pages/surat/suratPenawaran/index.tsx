@@ -1,23 +1,29 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { apiUrl } from '@/utils/billingApi'
+import { apiUrl, fileUrl } from '@/utils/billingApi'
+import { fetchNextNumber, useMasterData, type Direction } from '@/utils/documentApi'
 import { closeNotification, showConfirm, showError, showLoading, showSuccess, showWarning } from '@/utils/notifications'
 import { ACTION_BUTTON_CLASSES, getDocumentCategoryStyle } from '@/utils/semanticTokens'
 import {
   ArrowLeft,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
   FileText,
   FileType,
+  Paperclip,
   Plus,
   Save,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import ActiveTemplateBanner from '../components/ActiveTemplateBanner'
+import UploadTemplateModal from '../components/UploadTemplateModal'
 import { downloadFilledDocxTemplate } from '../utils/docxTemplateFiller'
 import type { UploadedTemplateRecord } from '../components/UploadTemplateModal'
+import CustomQuotationTemplatePreview from './CustomQuotationTemplatePreview'
 import QuotationPreview from './QuotationPreview'
 import {
   getIntroduction,
@@ -25,15 +31,20 @@ import {
   type TemplateModel,
 } from './templateModel'
 import {
+  DEFAULT_TERMS_TEXT,
   MAX_INTRODUCTION_LENGTH,
   MAX_ITEMS,
   MAX_ITEM_DESCRIPTION_LENGTH,
+  MAX_TERMS_LENGTH,
+  calculateItemLine,
   calculateTotals,
   createEmptyItem,
   downloadBlob,
   getPrintedItems,
+  parseQuotationNotes,
   quotationFileName,
   rupiahFormatter,
+  serializeQuotationNotes,
   validateQuotation,
   type ExportFormat,
   type QuotationData,
@@ -44,8 +55,10 @@ import {
 type QuotationFormData = QuotationData & {
   quotationId?: string
   templateId?: string | null
+  logoImage?: string
   signatureImage?: string
   stampImage?: string
+  internalNotes?: string
 }
 
 type StoredQuotationSummary = {
@@ -68,7 +81,13 @@ type StoredQuotationSummary = {
   taxManualAmount: number
   signatureImage?: string
   stampImage?: string
+  logoImage?: string
+  notes?: string | null
+  info?: string | null
+  termsEnabled?: boolean
+  termsText?: string
   templateId?: string | null
+  attachments?: Array<{ id: string; name: string; filename: string; mimeType: string; size: number; url: string; uploadedAt: string }>
   items?: Array<Partial<QuotationItem> & { discount?: number; taxRate?: number }>
 }
 
@@ -82,6 +101,7 @@ const initialData: QuotationFormData = {
 
   senderCompany: 'PT Sinergi Karunia Sejahtera',
   introduction: '',
+  info: '',
 
   signer: '',
   position: '',
@@ -92,6 +112,10 @@ const initialData: QuotationFormData = {
   taxMode: 'manual',
   taxRate: 11,
   taxManualAmount: 0,
+
+  termsEnabled: true,
+  termsText: DEFAULT_TERMS_TEXT,
+  internalNotes: '',
 
   items: [createEmptyItem()],
 }
@@ -179,9 +203,12 @@ export default function SuratPenawaran() {
   const [searchParams, setSearchParams] = useSearchParams()
   const urlId = searchParams.get('id')
   const urlTemplateId = searchParams.get('templateId') || ''
+  const requestedDirection: Direction = searchParams.get('direction') === 'IN' ? 'IN' : 'OUT'
+  const isNewForm = searchParams.get('mode') === 'new'
 
   const [data, setData] = useState<QuotationFormData>(() => {
     const incomingState = (location.state as { quotation?: StoredQuotationSummary } | null)?.quotation
+    if (isNewForm) return { ...initialData }
     if (!urlId && !incomingState) {
       try {
         const cached = sessionStorage.getItem('luma_unsaved_surat_penawaran')
@@ -198,15 +225,32 @@ export default function SuratPenawaran() {
     return initialData
   })
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(urlTemplateId || null)
+  const [direction, setDirection] = useState<Direction>(requestedDirection)
+  const numberEditedByUserRef = useRef(false)
+  const { parties, priceItems, calculationRules } = useMasterData()
+  const freshForm = useRef(isNewForm || (data === initialData && !urlId && !(location.state as { quotation?: unknown } | null)?.quotation))
+  useEffect(() => {
+    if (!freshForm.current) return
+    setData(previous => previous.quotationId ? previous : {
+      ...previous,
+      taxRate: previous.taxRate === initialData.taxRate ? calculationRules.defaultTaxRate : previous.taxRate,
+      validityDays: previous.validityDays === initialData.validityDays ? String(calculationRules.defaultValidityDays) : previous.validityDays,
+    })
+  }, [calculationRules])
   const [savedQuotations, setSavedQuotations] = useState<StoredQuotationSummary[]>([])
   const [savingQuotation, setSavingQuotation] = useState(false)
   const [error, setError] = useState('')
   const [downloading, setDownloading] = useState<ExportFormat | null>(null)
   const [showPreview, setShowPreview] = useState(true)
+  const [isUploadTemplateOpen, setIsUploadTemplateOpen] = useState(false)
   const [model, setModel] = useState<TemplateModel | null>(null)
+  const [attachments, setAttachments] = useState<NonNullable<StoredQuotationSummary['attachments']>>([])
+  const [pendingAttachmentFile, setPendingAttachmentFile] = useState<File | null>(null)
+  const [uploadingAttachment, setUploadingAttachment] = useState(false)
   
   const [signatureFile, setSignatureFile] = useState<File | null>(null)
   const [stampFile, setStampFile] = useState<File | null>(null)
+  const [logoFile, setLogoFile] = useState<File | null>(null)
   const [uploadMessage, setUploadMessage] = useState('')
 
   useEffect(() => {
@@ -219,20 +263,48 @@ export default function SuratPenawaran() {
     }
   }, [data, urlId])
 
+  useEffect(() => {
+    // Only Quotation Out receives an automatic number sequence; Quotation In uses the vendor's number.
+    const incomingState = (location.state as { quotation?: unknown } | null)?.quotation
+    if (direction === 'IN' || urlId || incomingState || data.quotationId || data.number.trim()) return
+    let active = true
+    fetchNextNumber('QUOTATION', direction, data.date)
+      .then((number) => {
+        if (active && !numberEditedByUserRef.current) {
+          setData((previous) => (previous.number.trim() ? previous : { ...previous, number }))
+        }
+      })
+      .catch(() => {
+        // The number can still be typed manually when the preview is unavailable.
+      })
+    return () => { active = false }
+  }, [direction, data.date, data.quotationId, data.number, location.state, urlId])
+
+  async function changeDirection(next: Direction) {
+    if (next === direction) return
+    setDirection(next)
+    if (data.quotationId) return
+    numberEditedByUserRef.current = false
+    setData((previous) => ({ ...previous, number: '' }))
+  }
+
   function applyStoredQuotation(incoming: Omit<Partial<QuotationFormData>, 'items'> & {
     id?: string
+    attachments?: StoredQuotationSummary['attachments']
     items?: Array<Partial<QuotationItem> & { discount?: number; taxRate?: number }>
   }) {
     const mappedItems = incoming.items?.length
       ? incoming.items.map((item) => {
-          const qty = Math.max(1, Number(item.quantity ?? 1))
-          const grossUnit = Number(item.unitPrice ?? 0)
+          const qty = Math.max(0, Number(item.quantity ?? 0))
+          const unitPrice = Math.max(0, Number(item.unitPrice ?? 0))
           const discount = Math.max(0, Number(item.discount ?? 0))
-          const netTotal = Math.max(0, qty * grossUnit - discount)
+          const taxRate = Math.max(0, Number(item.taxRate ?? 0))
           return {
             id: String(item.id ?? crypto.randomUUID()),
             quantity: qty,
-            unitPrice: netTotal / qty,
+            unitPrice,
+            discount,
+            taxRate,
             description: item.description ?? '',
             unit: item.unit ?? 'pcs',
           }
@@ -240,8 +312,8 @@ export default function SuratPenawaran() {
       : [createEmptyItem()]
     const firstPositiveItemTax = (incoming.items ?? []).find((item) => Number(item.taxRate ?? 0) > 0)
     const itemTaxSum = (incoming.items ?? []).reduce((sum, item) => {
-      const qty = Math.max(1, Number(item.quantity ?? 1))
-      const base = Math.max(0, qty * Number(item.unitPrice ?? 0) - Math.max(0, Number(item.discount ?? 0)))
+      const qty = Math.max(0, Number(item.quantity ?? 0))
+      const base = Math.max(0, qty * Math.max(0, Number(item.unitPrice ?? 0)) - Math.max(0, Number(item.discount ?? 0)))
       return sum + base * (Math.max(0, Number(item.taxRate ?? 0)) / 100)
     }, 0)
 
@@ -253,11 +325,19 @@ export default function SuratPenawaran() {
       ? Number(firstPositiveItemTax.taxRate)
       : Number(incoming.taxRate ?? 11)
 
+    const parsedNotes = parseQuotationNotes((incoming as { notes?: string | null }).notes)
+    const resolvedTermsText =
+      incoming.termsText !== undefined ? incoming.termsText : parsedNotes.termsText
+    const resolvedTermsEnabled =
+      incoming.termsEnabled !== undefined ? incoming.termsEnabled : parsedNotes.termsEnabled
+
     setSignatureFile(null)
     setStampFile(null)
-    if (incoming.templateId) {
-      setActiveTemplateId(incoming.templateId)
-    }
+    setLogoFile(null)
+    setAttachments(Array.isArray(incoming.attachments) ? incoming.attachments : [])
+    setPendingAttachmentFile(null)
+    setDirection((incoming as { direction?: string }).direction === 'IN' ? 'IN' : 'OUT')
+    setActiveTemplateId(incoming.templateId || null)
     setData((previous) => ({
       ...previous,
       quotationId: incoming.id ?? incoming.quotationId,
@@ -270,6 +350,7 @@ export default function SuratPenawaran() {
       validityDays: incoming.validityDays || '30',
       senderCompany: incoming.senderCompany || 'PT Sinergi Karunia Sejahtera',
       introduction: incoming.introduction ?? '',
+      info: (incoming as { info?: string | null }).info ?? '',
       signer: incoming.signer ?? '',
       position: incoming.position ?? '',
       email: incoming.email ?? '',
@@ -285,6 +366,10 @@ export default function SuratPenawaran() {
             : 0,
       signatureImage: incoming.signatureImage || undefined,
       stampImage: incoming.stampImage || undefined,
+      logoImage: incoming.logoImage || undefined,
+      termsEnabled: resolvedTermsEnabled,
+      termsText: resolvedTermsText,
+      internalNotes: parsedNotes.internalNotes,
       items: mappedItems,
     }))
   }
@@ -351,7 +436,14 @@ export default function SuratPenawaran() {
     if (savingQuotation) return
 
     if (!data.number.trim() || !data.recipient.trim() || !data.date.trim()) {
-      await showWarning('Data belum lengkap', 'Isi Nomor Penawaran, Tanggal, dan Nama Penerima sebelum menyimpan ke Quotation.')
+      await showWarning('Data belum lengkap', direction === 'IN'
+        ? 'Isi nomor penawaran vendor, tanggal, dan nama vendor sebelum menyimpan Quotation In.'
+        : 'Isi Nomor Penawaran, Tanggal, dan Nama Penerima sebelum menyimpan ke Quotation.')
+      return
+    }
+
+    if (direction === 'IN' && targetStatus === 'Approved' && !pendingAttachmentFile && attachments.length === 0) {
+      await showWarning('Dokumen asli belum dilampirkan', 'Unggah dokumen penawaran dari vendor sebelum menyimpan Quotation In. Anda tetap dapat menyimpan data sebagai Draft.')
       return
     }
 
@@ -362,18 +454,34 @@ export default function SuratPenawaran() {
       const item = itemsToSave[i]
       const qty = Number(item.quantity)
       const price = Number(item.unitPrice)
-      if (!Number.isFinite(qty) || qty < 1 || !Number.isInteger(qty)) {
-        await showWarning('Data item belum valid', `Jumlah pada baris produk ke-${i + 1} harus berupa bilangan bulat minimal 1.`)
+      const discount = Number(item.discount ?? 0)
+      if (!Number.isFinite(qty) || qty < 0 || !Number.isInteger(qty)) {
+        await showWarning('Data item belum valid', `Jumlah pada baris produk ke-${i + 1} harus berupa bilangan bulat minimal 0.`)
         return
       }
       if (!Number.isFinite(price) || price < 0) {
-        await showWarning('Data item belum valid', `Harga satuan pada baris produk ke-${i + 1} tidak boleh negatif.`)
+        await showWarning('Data item belum valid', `Harga satuan pada baris produk ke-${i + 1} tidak boleh negatif (minimal 0).`)
+        return
+      }
+      if (!Number.isFinite(discount) || discount < 0) {
+        await showWarning('Data item belum valid', `Diskon pada baris produk ke-${i + 1} tidak boleh negatif (minimal 0).`)
+        return
+      }
+      if (discount > qty * price) {
+        await showWarning('Data item belum valid', `Diskon pada baris produk ke-${i + 1} tidak boleh melebihi nilai item.`)
         return
       }
     }
 
+    const taxRateNum = Number(data.taxRate ?? 0)
+    const taxManualNum = Number(data.taxManualAmount ?? 0)
+    if (!Number.isFinite(taxRateNum) || taxRateNum < 0 || !Number.isFinite(taxManualNum) || taxManualNum < 0) {
+      await showWarning('Data pajak belum valid', 'Nilai pajak tidak boleh negatif (minimal 0).')
+      return
+    }
+
     setSavingQuotation(true)
-    showLoading(targetStatus === 'Draft' ? 'Menyimpan sebagai Draft...' : 'Menyimpan Surat...')
+    showLoading(targetStatus === 'Draft' ? 'Menyimpan sebagai Draft...' : direction === 'IN' ? 'Menyimpan Quotation In...' : 'Menyimpan Surat...')
     try {
       const effectiveItemTaxRate =
         data.taxEnabled !== false && data.taxMode === 'percent'
@@ -399,16 +507,25 @@ export default function SuratPenawaran() {
         taxManualAmount: Number(data.taxManualAmount || 0),
         signatureImage: data.signatureImage ?? null,
         stampImage: data.stampImage ?? null,
-        status: targetStatus,
-        templateId: activeTemplateId || null,
+        logoImage: data.logoImage ?? null,
+        notes: serializeQuotationNotes({
+          internalNotes: data.internalNotes,
+          termsEnabled: data.termsEnabled,
+          termsText: data.termsText,
+        }),
+        info: direction === 'IN' ? (data.info ?? '').trim() || null : null,
+        // Keep an incoming quotation as Draft until its first original file is stored.
+        status: direction === 'IN' && attachments.length === 0 && pendingAttachmentFile && targetStatus === 'Approved' ? 'Draft' : targetStatus,
+        direction,
+        templateId: direction === 'OUT' ? (activeTemplateId || null) : null,
         items: itemsToSave.map((item, idx) => ({
           id: item.id,
           description: item.description.trim() || `Item ${idx + 1}`,
-          quantity: Math.max(1, Math.round(Number(item.quantity || 1))),
+          quantity: Math.max(0, Math.round(Number(item.quantity || 0))),
           unit: item.unit.trim() || 'pcs',
           unitPrice: Math.max(0, Number(item.unitPrice || 0)),
-          discount: 0,
-          taxRate: effectiveItemTaxRate,
+          discount: Math.max(0, Number(item.discount || 0)),
+          taxRate: Number(item.taxRate || 0) > 0 ? Math.max(0, Number(item.taxRate)) : effectiveItemTaxRate,
         })),
       }
 
@@ -427,16 +544,45 @@ export default function SuratPenawaran() {
         throw new Error(body?.error || 'Gagal menyimpan ke Quotation.')
       }
 
+      setData((prev) => ({ ...prev, quotationId: body.id, number: body.number ?? prev.number, templateId: body.templateId ?? activeTemplateId }))
+      if (direction === 'IN' && pendingAttachmentFile) {
+        const fd = new FormData()
+        fd.append('file', pendingAttachmentFile)
+        fd.append('name', pendingAttachmentFile.name)
+        const attRes = await fetch(apiUrl(`/quotations/${body.id}/attachments`), {
+          method: 'POST',
+          body: fd,
+        })
+        const createdAtt = await attRes.json().catch(() => null)
+        if (!attRes.ok || !createdAtt?.id) {
+          throw new Error(`Data Quotation In tersimpan, tetapi dokumen asli gagal diunggah: ${createdAtt?.error || 'silakan coba unggah kembali.'}`)
+        }
+        setAttachments((prev) => [createdAtt, ...prev])
+        setPendingAttachmentFile(null)
+        if (targetStatus === 'Approved' && payload.status === 'Draft') {
+          const statusRes = await fetch(apiUrl(`/quotations/${body.id}/status`), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'Approved' }),
+          })
+          if (!statusRes.ok) {
+            throw new Error('Data dan dokumen vendor tersimpan sebagai Draft, tetapi status Quotation In belum berhasil diperbarui. Silakan simpan kembali.')
+          }
+        }
+      } else if (Array.isArray(body.attachments)) {
+        setAttachments(body.attachments)
+      }
       try {
         sessionStorage.removeItem('luma_unsaved_surat_penawaran')
       } catch {
         // Ignore storage error
       }
-      setData((prev) => ({ ...prev, quotationId: body.id, templateId: body.templateId ?? activeTemplateId }))
       setSearchParams(
-        (body.templateId || activeTemplateId)
-          ? { id: body.id, templateId: String(body.templateId || activeTemplateId) }
-          : { id: body.id },
+        direction === 'IN'
+          ? { id: body.id, direction: 'IN' }
+          : (body.templateId || activeTemplateId)
+            ? { id: body.id, templateId: String(body.templateId || activeTemplateId) }
+            : { id: body.id },
       )
       await fetchSavedQuotations()
       closeNotification()
@@ -445,8 +591,12 @@ export default function SuratPenawaran() {
           ? 'Draft tersimpan'
           : isUpdating
             ? 'Quotation berhasil diperbarui'
-            : 'Surat Penawaran tersimpan',
-        `Dokumen ${body.number} berhasil disimpan dengan status ${targetStatus}.`,
+            : direction === 'IN'
+              ? 'Quotation In tersimpan'
+              : 'Surat Penawaran tersimpan',
+        direction === 'IN'
+          ? `Data penawaran ${body.number}${pendingAttachmentFile || attachments.length ? ' dan dokumen vendor' : ''} berhasil disimpan.`
+          : `Dokumen ${body.number} berhasil disimpan dengan status ${targetStatus}.`,
       )
     } catch (cause) {
       closeNotification()
@@ -464,15 +614,74 @@ export default function SuratPenawaran() {
   }
 
   function handleBackToTemplates() {
-    navigate('/quotation?openTemplates=1')
+    try {
+      sessionStorage.setItem('luma_unsaved_surat_penawaran', JSON.stringify(data))
+    } catch {
+      // The draft remains in React state if browser storage is unavailable.
+    }
+    navigate(`/quotation?openTemplates=1&direction=${direction}&resumeDraft=1`)
   }
 
   function change(field: Field, value: string) {
-    setData((previous) => ({
-      ...previous,
-      [field]: value,
-    }))
+    if (field === 'number') {
+      numberEditedByUserRef.current = true
+    }
+    setData((previous) => {
+      const next = {
+        ...previous,
+        [field]: value,
+      }
+      if (field === 'recipient') {
+        const knownParty = parties.find((party) => party.name === value)
+        if (knownParty) {
+          if (!previous.address && knownParty.address) next.address = knownParty.address
+          if (!previous.city && knownParty.city) next.city = knownParty.city
+        }
+      }
+      return next
+    })
     setError('')
+  }
+
+  async function uploadQuotationAttachment(file: File | null) {
+    if (!file) return
+    if (!data.quotationId) {
+      setPendingAttachmentFile(file)
+      return
+    }
+    setUploadingAttachment(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('name', file.name)
+      const res = await fetch(apiUrl(`/quotations/${data.quotationId}/attachments`), {
+        method: 'POST',
+        body: fd,
+      })
+      const body = await res.json().catch(() => null)
+      if (!res.ok || !body) {
+        throw new Error(body?.error || 'Gagal mengunggah lampiran.')
+      }
+      setAttachments((prev) => [body, ...prev])
+    } catch (err) {
+      await showError('Gagal mengunggah lampiran', err instanceof Error ? err.message : 'Silakan coba kembali.')
+    } finally {
+      setUploadingAttachment(false)
+    }
+  }
+
+  async function deleteQuotationAttachment(attachmentId: string) {
+    if (!data.quotationId) return
+    try {
+      const res = await fetch(apiUrl(`/quotations/${data.quotationId}/attachments/${attachmentId}`), {
+        method: 'DELETE',
+      })
+      if (res.ok) {
+        setAttachments((prev) => prev.filter((item) => item.id !== attachmentId))
+      }
+    } catch {
+      // Ignore
+    }
   }
 
   function changeItem(id: string, field: ItemField, value: string) {
@@ -481,10 +690,25 @@ export default function SuratPenawaran() {
       items: previous.items.map((item) => {
         if (item.id !== id) return item
 
-        if (field === 'quantity' || field === 'unitPrice') {
-          return {
-            ...item,
-            [field]: value === '' ? 0 : Number(value),
+        if (field === 'quantity') {
+          const parsed = value === '' ? 0 : Math.max(0, Math.trunc(Number(value) || 0))
+          return { ...item, quantity: parsed }
+        }
+
+        if (field === 'unitPrice' || field === 'discount' || field === 'taxRate') {
+          const parsed = value === '' ? 0 : Math.max(0, Number(value) || 0)
+          return { ...item, [field]: parsed }
+        }
+
+        if (field === 'description') {
+          const knownPrice = priceItems.find((price) => price.description === value)
+          if (knownPrice) {
+            return {
+              ...item,
+              description: value,
+              unit: knownPrice.unit,
+              unitPrice: Number(knownPrice.unitPrice),
+            }
           }
         }
 
@@ -526,7 +750,7 @@ export default function SuratPenawaran() {
   }
 
   async function uploadCompanyAsset(
-    kind: 'signature' | 'stamp',
+    kind: 'signature' | 'stamp' | 'logo',
     file: File | null,
   ) {
     if (!file) return
@@ -552,17 +776,17 @@ export default function SuratPenawaran() {
         throw new Error('Unggah file gagal.')
       }
 
-      await showSuccess('Lampiran berhasil diunggah', `${kind === 'signature' ? 'Tanda tangan' : 'Stempel perusahaan'} tersimpan di backend.`)
+      await showSuccess('Lampiran berhasil diunggah', `${kind === 'signature' ? 'Tanda tangan' : kind === 'stamp' ? 'Stempel perusahaan' : 'Logo surat'} tersimpan di backend.`)
     } catch {
       await showWarning('Unggah lampiran gagal', 'Backend tidak dapat menyimpan file. Gambar lokal tetap tersedia untuk dokumen ini.')
     }
   }
 
-  async function handleAssetImageChange(type: 'signature' | 'stamp', file: File | null) {
+  async function handleAssetImageChange(type: 'signature' | 'stamp' | 'logo', file: File | null) {
     setUploadMessage('')
-    const setFile = type === 'signature' ? setSignatureFile : setStampFile
-    const imageKey = type === 'signature' ? 'signatureImage' : 'stampImage'
-    const label = type === 'signature' ? 'tanda tangan' : 'stempel'
+    const setFile = type === 'signature' ? setSignatureFile : type === 'stamp' ? setStampFile : setLogoFile
+    const imageKey = type === 'signature' ? 'signatureImage' : type === 'stamp' ? 'stampImage' : 'logoImage'
+    const label = type === 'signature' ? 'tanda tangan' : type === 'stamp' ? 'stempel' : 'logo'
 
     if (!file) {
       setFile(null)
@@ -724,28 +948,32 @@ export default function SuratPenawaran() {
             </button>
             <div>
               <div className="flex flex-wrap items-center gap-10">
-                <h1 className="text-[2.6rem] font-semibold leading-[1.3] text-[#000000]">Surat Penawaran</h1>
+                <h1 className="text-[2.6rem] font-semibold leading-[1.3] text-[#000000]">{direction === 'IN' ? 'Quotation In (Dari Pemasok)' : 'Surat Penawaran'}</h1>
                 <span
                   data-doc-category-badge="SURAT_PENAWARAN"
                   className={`inline-flex items-center rounded-md px-10 py-4 text-[1.2rem] font-semibold leading-[1.35] ${getDocumentCategoryStyle('SURAT_PENAWARAN').badgeClass}`}
                 >
-                  Surat Penawaran
+                  {direction === 'IN' ? 'Quotation In' : 'Surat Penawaran'}
                 </span>
               </div>
               <p className="mt-4 text-[1.4rem] leading-[1.5] text-[#000000]">
-                Isi data penawaran & tabel produk, periksa pratinjau, simpan sebagai Draft atau Surat resmi, dan unduh format yang diinginkan.
+                {direction === 'IN'
+                  ? 'Catat data penawaran yang diterima dari vendor/pemasok beserta lampiran dokumen aslinya. Tidak perlu membuat atau mengekspor ulang surat.'
+                  : 'Isi data penawaran & tabel produk, periksa pratinjau, simpan sebagai Draft atau Surat resmi, dan unduh format yang diinginkan.'}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-10">
-            <button
-              type="button"
-              id="btn-back-to-templates"
-              onClick={() => handleBackToTemplates()}
-              className="inline-flex min-h-[4rem] items-center gap-6 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] font-medium leading-[1.3] text-[#000000] transition-colors hover:bg-[#F1F5F9]"
-            >
-              <span>Pilih Template</span>
-            </button>
+            {direction === 'OUT' && (
+              <button
+                type="button"
+                id="btn-back-to-templates"
+                onClick={() => handleBackToTemplates()}
+                className="inline-flex min-h-[4rem] items-center gap-6 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] font-medium leading-[1.3] text-[#000000] transition-colors hover:bg-[#F1F5F9]"
+              >
+                <span>Pilih Template</span>
+              </button>
+            )}
             <select
               aria-label="Pilih Quotation tersimpan"
               value={data.quotationId || ''}
@@ -759,8 +987,10 @@ export default function SuratPenawaran() {
                   }
                   setSignatureFile(null)
                   setStampFile(null)
-                  setSearchParams(urlTemplateId ? { templateId: urlTemplateId } : {})
-                  setData({ ...initialData, items: [createEmptyItem()] })
+                  numberEditedByUserRef.current = false
+                  setActiveTemplateId(null)
+                  setSearchParams(direction === 'IN' ? { mode: 'new', direction: 'IN' } : {})
+                  setData({ ...initialData, taxRate: calculationRules.defaultTaxRate, validityDays: String(calculationRules.defaultValidityDays), items: [createEmptyItem()] })
                   return
                 }
                 const found = savedQuotations.find((item) => item.id === id)
@@ -788,7 +1018,7 @@ export default function SuratPenawaran() {
               className="inline-flex min-h-[4rem] items-center gap-6 rounded-xl border border-[#E2E8F0] bg-[#F1F5F9] px-16 py-8 text-[1.35rem] font-semibold leading-[1.3] text-[#000000] transition-colors hover:bg-[#E2E8F0] disabled:opacity-60"
             >
               <Save size={16} />
-              <span>Simpan sebagai Draft</span>
+                  <span>{direction === 'IN' ? 'Simpan Data sebagai Draft' : 'Simpan sebagai Draft'}</span>
             </button>
 
             {/* Tombol Simpan Surat */}
@@ -800,13 +1030,13 @@ export default function SuratPenawaran() {
               className="inline-flex min-h-[4rem] items-center gap-6 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] font-semibold leading-[1.3] text-[#0000FF] shadow-sm transition-colors hover:bg-[#F8FAFC] disabled:opacity-60"
             >
               <CheckCircle2 size={16} />
-              <span>{data.quotationId ? 'Simpan ke Quotation' : 'Simpan Surat'}</span>
+              <span>{data.quotationId ? 'Simpan ke Quotation' : direction === 'IN' ? 'Simpan Quotation In' : 'Simpan Surat'}</span>
             </button>
           </div>
         </div>
 
         {/* Banner Template Kustom Aktif */}
-        {activeTemplateId && (
+        {direction === 'OUT' && activeTemplateId && (
           <ActiveTemplateBanner
             templateId={activeTemplateId}
             onDownloadFilledDocx={handleDownloadFilledDocx}
@@ -818,16 +1048,24 @@ export default function SuratPenawaran() {
             {/* Data penerima dan penawaran */}
             <div className="grid min-w-0 max-w-full gap-24 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm laptop:grid-cols-2 desktop:grid-cols-2">
               <section className="flex min-w-0 max-w-full flex-col gap-12">
-                <h2 className="text-[1.8rem] font-semibold text-[#000000]">Penerima</h2>
+                <h2 className="text-[1.8rem] font-semibold text-[#000000]">
+                  {direction === 'IN' ? 'Vendor / Pengirim' : 'Penerima'}
+                </h2>
 
                 <FieldInput
-                  label="Nama atau perusahaan tujuan *"
+                  label={direction === 'IN' ? 'Pemasok / pengirim penawaran *' : 'Nama atau perusahaan tujuan *'}
                   value={data.recipient}
+                  list="quotation-party-options"
                   onChange={(value) => change('recipient', value)}
                 />
+                <datalist id="quotation-party-options">
+                  {parties
+                    .filter((party) => party.type === (direction === 'IN' ? 'SUPPLIER' : 'CUSTOMER'))
+                    .map((party) => <option key={party.id} value={party.name} />)}
+                </datalist>
 
                 <FieldInput
-                  label="Alamat tujuan"
+                  label={direction === 'IN' ? 'Alamat vendor' : 'Alamat tujuan'}
                   value={data.address}
                   onChange={(value) => change('address', value)}
                 />
@@ -842,6 +1080,18 @@ export default function SuratPenawaran() {
               <section className="flex min-w-0 max-w-full flex-col gap-12">
                 <h2 className="text-[1.8rem] font-semibold text-[#000000]">Penawaran</h2>
 
+                <label className="flex min-w-0 flex-col gap-6 text-[1.4rem] font-medium leading-[1.4] text-[#000000]">
+                  <span>Jenis quotation</span>
+                  <select
+                    value={direction}
+                    onChange={(event) => void changeDirection(event.target.value as Direction)}
+                    className="min-h-[4.2rem] w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-14 py-10 text-[1.4rem] font-normal leading-[1.45] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                  >
+                    <option value="OUT">Quotation Out (kepada pelanggan)</option>
+                    <option value="IN">Quotation In (dari pemasok)</option>
+                  </select>
+                </label>
+
                 <FieldInput
                   label="Tanggal *"
                   type="date"
@@ -850,8 +1100,9 @@ export default function SuratPenawaran() {
                 />
 
                 <FieldInput
-                  label="Nomor penawaran *"
+                  label={direction === 'IN' ? 'Nomor penawaran (dari vendor/pemasok) *' : 'Nomor penawaran (otomatis) *'}
                   value={data.number}
+                  placeholder={direction === 'IN' ? 'Masukkan nomor surat dari vendor' : undefined}
                   onChange={(value) => change('number', value)}
                 />
 
@@ -864,6 +1115,25 @@ export default function SuratPenawaran() {
               </section>
             </div>
 
+            {direction === 'IN' && (
+              <section className="flex min-w-0 max-w-full flex-col gap-12 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm">
+                <div>
+                  <h2 className="text-[1.8rem] font-semibold text-[#000000]">Info</h2>
+                  <p className="text-[1.35rem] text-[#000000]">
+                    Informasi atau keterangan tambahan terkait penawaran yang diterima dari vendor.
+                  </p>
+                </div>
+                <FieldTextArea
+                  label="Info"
+                  value={data.info ?? ''}
+                  placeholder="Contoh: Lead time pengiriman, garansi vendor, syarat pembayaran, atau catatan penawaran lainnya"
+                  maxLength={2000}
+                  rows={4}
+                  onChange={(value) => change('info', value)}
+                />
+              </section>
+            )}
+
             {/* Deskripsi penawaran */}
             <section className="flex min-w-0 max-w-full flex-col gap-12 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm">
               <div>
@@ -872,13 +1142,14 @@ export default function SuratPenawaran() {
                 </h2>
 
                 <p className="text-[#000000]">
-                  Tulis paragraf pembuka surat. Tekan Enter untuk membuat
-                  baris baru.
+                  {direction === 'IN'
+                    ? 'Catat ringkasan atau deskripsi produk dari dokumen vendor.'
+                    : 'Tulis paragraf pembuka surat. Tekan Enter untuk membuat baris baru.'}
                 </p>
               </div>
 
               <FieldTextArea
-                label="Deskripsi / paragraf pembuka"
+                label={direction === 'IN' ? 'Deskripsi penawaran vendor' : 'Deskripsi / paragraf pembuka'}
                 value={data.introduction}
                 placeholder={
                   model
@@ -917,6 +1188,9 @@ export default function SuratPenawaran() {
                       <th className="w-[11rem] px-12 py-12 font-semibold leading-[1.4]">Satuan</th>
                       <th className="w-[18rem] px-12 py-12 font-semibold leading-[1.4]">
                         Harga satuan (Rp)
+                      </th>
+                      <th className="w-[15rem] px-12 py-12 font-semibold leading-[1.4]">
+                        Diskon (Rp)
                       </th>
                       <th className="w-[15rem] px-12 py-12 text-right font-semibold leading-[1.4]">
                         Total (Rp)
@@ -959,8 +1233,14 @@ export default function SuratPenawaran() {
                           <input
                             aria-label={`Jumlah produk ${index + 1}`}
                             type="number"
-                            min="1"
+                            min="0"
+                            step="1"
                             value={item.quantity}
+                            onKeyDown={(event) => {
+                              if (['-', '+', '.', ',', 'e', 'E'].includes(event.key)) {
+                                event.preventDefault()
+                              }
+                            }}
                             onChange={(event) =>
                               changeItem(
                                 item.id,
@@ -993,6 +1273,11 @@ export default function SuratPenawaran() {
                             type="number"
                             min="0"
                             value={item.unitPrice}
+                            onKeyDown={(event) => {
+                              if (['-', '+', 'e', 'E'].includes(event.key)) {
+                                event.preventDefault()
+                              }
+                            }}
                             onChange={(event) =>
                               changeItem(
                                 item.id,
@@ -1004,9 +1289,31 @@ export default function SuratPenawaran() {
                           />
                         </td>
 
+                        <td className="px-12 py-12">
+                          <input
+                            aria-label={`Diskon produk ${index + 1}`}
+                            type="number"
+                            min="0"
+                            value={item.discount ?? 0}
+                            onKeyDown={(event) => {
+                              if (['-', '+', 'e', 'E'].includes(event.key)) {
+                                event.preventDefault()
+                              }
+                            }}
+                            onChange={(event) =>
+                              changeItem(
+                                item.id,
+                                'discount',
+                                event.target.value,
+                              )
+                            }
+                            className={cellInput}
+                          />
+                        </td>
+
                         <td className="px-12 py-12 pt-18 text-right font-medium text-[#000000]">
                           {Math.round(
-                            item.quantity * item.unitPrice,
+                            calculateItemLine(item).base,
                           ).toLocaleString('id-ID')}
                         </td>
 
@@ -1085,6 +1392,9 @@ export default function SuratPenawaran() {
               min="0"
               step="0.01"
               value={data.taxRate ?? 11}
+              onKeyDown={(event) => {
+                if (['-', '+', 'e', 'E'].includes(event.key)) event.preventDefault()
+              }}
               onChange={(event) =>
                 setData((previous) => ({
                   ...previous,
@@ -1106,6 +1416,9 @@ export default function SuratPenawaran() {
               min="0"
               step="1"
               value={data.taxManualAmount ?? 0}
+              onKeyDown={(event) => {
+                if (['-', '+', 'e', 'E'].includes(event.key)) event.preventDefault()
+              }}
               onChange={(event) =>
                 setData((previous) => ({
                   ...previous,
@@ -1132,6 +1445,87 @@ export default function SuratPenawaran() {
   </p>
 </div>
               </div>
+            </section>
+
+            {direction === 'OUT' && (
+              <>
+            {/* Term and Condition / Persyaratan (Opsional) */}
+            <section className="flex min-w-0 max-w-full flex-col gap-12 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-12">
+                <div>
+                  <h2 className="text-[1.8rem] font-semibold text-[#000000]">
+                    Term and Condition / Persyaratan (Opsional)
+                  </h2>
+
+                  <p className="text-[#000000]">
+                    Isi persyaratan atau ketentuan penawaran (satu poin per baris), atau kosongkan jika tidak ingin menampilkan Term and Condition pada surat.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-8">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setData((previous) => ({
+                        ...previous,
+                        termsEnabled: true,
+                        termsText: DEFAULT_TERMS_TEXT,
+                      }))
+                    }
+                    className="inline-flex min-h-[3.6rem] items-center rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-6 text-[1.3rem] font-medium text-[#000000] transition-colors hover:bg-[#F1F5F9]"
+                  >
+                    Isi Bawaan Template
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setData((previous) => ({
+                        ...previous,
+                        termsEnabled: false,
+                        termsText: '',
+                      }))
+                    }
+                    className="inline-flex min-h-[3.6rem] items-center rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-6 text-[1.3rem] font-medium text-[#000000] transition-colors hover:bg-[#F1F5F9]"
+                  >
+                    Kosongkan Persyaratan
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-8 text-[1.4rem] leading-[1.4] text-[#000000]">
+                <input
+                  type="checkbox"
+                  checked={data.termsEnabled !== false && Boolean((data.termsText ?? '').trim())}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setData((previous) => ({
+                      ...previous,
+                      termsEnabled: checked,
+                      termsText:
+                        checked && !(previous.termsText ?? '').trim()
+                          ? DEFAULT_TERMS_TEXT
+                          : previous.termsText ?? '',
+                    }))
+                  }}
+                  className="h-16 w-16 shrink-0 accent-[#2563EB]"
+                />
+                <span>Tampilkan Term and Condition pada surat</span>
+              </label>
+
+              <FieldTextArea
+                label="Term and Condition / Persyaratan (opsional)"
+                value={data.termsEnabled === false ? '' : (data.termsText ?? '')}
+                placeholder={`Contoh:\n1. Harga di atas sudah termasuk PPN 11%\n2. Pembayaran 100% setelah PO/SPK diterbitkan\n(Kosongkan jika surat tidak memerlukan Term and Condition)`}
+                maxLength={MAX_TERMS_LENGTH}
+                rows={4}
+                onChange={(value) =>
+                  setData((previous) => ({
+                    ...previous,
+                    termsEnabled: value.trim().length > 0,
+                    termsText: value,
+                  }))
+                }
+              />
             </section>
 
             {/* Pengirim, tanda tangan, dan stempel */}
@@ -1171,6 +1565,29 @@ export default function SuratPenawaran() {
                 value={data.phone}
                 onChange={(value) => change('phone', value)}
               />
+
+              <div className="flex flex-col gap-6">
+                <label className="flex min-w-0 flex-col gap-6 text-[1.4rem] font-medium leading-[1.4] text-[#000000]">
+                  <span>Logo surat (opsional, PNG/JPG/WEBP)</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(event) => { void handleAssetImageChange('logo', event.target.files?.[0] ?? null) }}
+                    className="min-h-[4.2rem] w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-8 text-[1.35rem] font-normal leading-[1.4] text-[#000000]"
+                  />
+                </label>
+                <p className="text-[1.25rem] leading-[1.4] text-[#000000]">Kosongkan untuk memakai logo bawaan template.</p>
+                {logoFile && <span className="text-[1.3rem] leading-[1.4] text-[#000000]">Dipilih: {logoFile.name}</span>}
+                {data.logoImage && (
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-14">
+                    <div className="mb-8 flex items-center justify-between gap-8">
+                      <p className="text-[1.35rem] font-medium leading-[1.4] text-[#000000]">Pratinjau logo surat</p>
+                      <button type="button" onClick={() => { setLogoFile(null); setData((previous) => ({ ...previous, logoImage: undefined })) }} className="text-[1.25rem] font-semibold text-[#0000FF]">Pakai logo bawaan</button>
+                    </div>
+                    <img src={data.logoImage} alt="Pratinjau logo surat" className="max-h-[9.6rem] max-w-full object-contain" />
+                  </div>
+                )}
+              </div>
 
               {/* Input tanda tangan */}
               <div className="flex flex-col gap-6">
@@ -1253,9 +1670,109 @@ export default function SuratPenawaran() {
             <p className="text-[1.35rem] leading-[1.4] text-[#000000]">
               Email dan nomor kontak bersifat opsional.
             </p>
+              </>
+            )}
           </div>
 
-          {/* Pratinjau surat dan tombol ekspor */}
+          {/* Pratinjau surat & ekspor (OUT) atau Lampiran dokumen asli (IN) */}
+          {direction === 'IN' ? (
+            <aside className="flex min-w-0 max-w-full flex-col gap-16 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm desktop:sticky desktop:top-0">
+              <div>
+                <h2 className="text-[1.8rem] font-semibold leading-[1.3] text-[#000000]">
+                  Lampiran Dokumen Asli
+                </h2>
+                <p className="mt-4 text-[1.35rem] leading-[1.45] text-[#000000]">
+                  Quotation In adalah dokumen yang diterima dari vendor. Catat datanya dan unggah dokumen asli (PDF, gambar, Word, atau Excel). Dokumen asli diperlukan sebelum menyimpan Quotation In; data yang belum lengkap dapat disimpan sebagai Draft.
+                </p>
+              </div>
+
+              <label className="flex min-w-0 flex-col gap-8 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-16 text-[1.35rem] font-medium text-[#000000]">
+                <span className="inline-flex items-center gap-8">
+                  <Upload size={16} className="text-[#0000FF]" />
+                  <span>{uploadingAttachment ? 'Mengunggah lampiran...' : 'Unggah Dokumen Penawaran Vendor'}</span>
+                </span>
+                <input
+                  type="file"
+                  aria-label="Lampiran Dokumen Asli Quotation In"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx"
+                  disabled={uploadingAttachment}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0] ?? null
+                    void uploadQuotationAttachment(file)
+                    event.target.value = ''
+                  }}
+                  className="text-[1.3rem] font-normal text-[#000000]"
+                />
+              </label>
+
+              {pendingAttachmentFile && !data.quotationId && (
+                <div className="flex items-center justify-between gap-8 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-14 py-10 text-[1.3rem] text-[#1E3A8A]">
+                  <span className="inline-flex items-center gap-6 truncate">
+                    <Paperclip size={14} />
+                    <span>Siap diunggah saat disimpan: {pendingAttachmentFile.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAttachmentFile(null)}
+                    className="text-[1.25rem] font-semibold underline"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-8">
+                <h3 className="text-[1.45rem] font-semibold text-[#000000]">
+                  Daftar Lampiran ({attachments.length})
+                </h3>
+                {attachments.length === 0 ? (
+                  <p className="text-[1.3rem] text-[#64748B]">Belum ada lampiran dokumen asli.</p>
+                ) : (
+                  <ul className="space-y-8">
+                    {attachments.map((att) => (
+                      <li
+                        key={att.id}
+                        className="flex items-center justify-between gap-10 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-14 py-10 text-[1.3rem]"
+                      >
+                        <a
+                          href={fileUrl(att.url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-w-0 items-center gap-6 font-medium text-[#0000FF] hover:underline"
+                        >
+                          <Download size={14} className="shrink-0" />
+                          <span className="truncate">{att.name}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void deleteQuotationAttachment(att.id)}
+                          aria-label={`Hapus lampiran ${att.name}`}
+                          className="text-[1.25rem] font-semibold text-[#B91C1C] hover:underline"
+                        >
+                          Hapus
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-16 text-[1.35rem] text-[#000000]">
+                <div className="flex justify-between">
+                  <span>Subtotal</span>
+                  <span className="font-medium">{rupiahFormatter.format(subtotal)}</span>
+                </div>
+                <div className="mt-6 flex justify-between">
+                  <span>PPN</span>
+                  <span className="font-medium">{rupiahFormatter.format(tax)}</span>
+                </div>
+                <div className="mt-8 flex justify-between border-t border-[#E2E8F0] pt-8 text-[1.5rem] font-semibold">
+                  <span>Grand Total</span>
+                  <span>{rupiahFormatter.format(grandTotal)}</span>
+                </div>
+              </div>
+            </aside>
+          ) : (
           <aside className="flex min-w-0 max-w-full flex-col gap-14 rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-24 shadow-sm desktop:sticky desktop:top-0">
             <div className="flex flex-wrap items-center justify-between gap-12">
               <div className="flex flex-wrap items-center gap-10">
@@ -1301,28 +1818,48 @@ export default function SuratPenawaran() {
               />
 
               <ExportButton
-                icon={<FileText size={16} />}
+                icon={<FileText size={16} className="text-white" />}
                 label="Unduh PDF (.pdf)"
                 busyLabel="Menyiapkan PDF..."
                 busy={downloading === 'pdf'}
                 disabled={downloading !== null}
                 onClick={() => download('pdf')}
+                variant="pdf"
               />
 
               <ExportButton
-                icon={<FileType size={16} />}
+                icon={<FileType size={16} className="text-white" />}
                 label="Unduh Word (.docx)"
                 busyLabel="Menyiapkan Word..."
                 busy={downloading === 'docx'}
                 disabled={downloading !== null}
                 onClick={() => download('docx')}
+                variant="word"
               />
             </div>
 
-            {showPreview && <QuotationPreview data={data} />}
+            {showPreview && (activeTemplateId
+              ? <CustomQuotationTemplatePreview templateId={activeTemplateId} data={data} />
+              : <QuotationPreview data={data} />)}
           </aside>
+          )}
         </div>
       </div>
+      <UploadTemplateModal
+        isOpen={isUploadTemplateOpen}
+        onClose={() => setIsUploadTemplateOpen(false)}
+        initialLetterType="SURAT_PENAWARAN"
+        lockLetterType
+        purposeLabel={direction === 'IN' ? 'Quotation In dari pemasok' : undefined}
+        onSuccess={(template) => {
+          setActiveTemplateId(template.id)
+          setData((previous) => ({ ...previous, templateId: template.id }))
+          setSearchParams(data.quotationId
+            ? { id: data.quotationId, direction: 'IN', templateId: template.id }
+            : { mode: 'new', direction: 'IN', templateId: template.id })
+          setIsUploadTemplateOpen(false)
+        }}
+      />
     </div>
   )
 }
@@ -1332,11 +1869,15 @@ function FieldInput({
   value,
   onChange,
   type = 'text',
+  list,
+  placeholder,
 }: {
   label: string
   value: string | number
   onChange: (value: string) => void
   type?: string
+  list?: string
+  placeholder?: string
 }) {
   return (
     <label className="flex min-w-0 flex-col gap-6 text-[1.4rem] font-medium leading-[1.4] text-[#000000]">
@@ -1344,6 +1885,8 @@ function FieldInput({
       <input
         type={type}
         value={value}
+        list={list}
+        placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
         min={type === 'number' ? '0' : undefined}
         className="min-h-[4.2rem] w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-14 py-10 text-[1.4rem] font-normal leading-[1.45] text-[#000000] focus:border-[#0000FF] focus:outline-none"
@@ -1393,6 +1936,7 @@ function ExportButton({
   disabled,
   onClick,
   isExcel = false,
+  variant,
 }: {
   icon?: JSX.Element
   label: string
@@ -1401,15 +1945,24 @@ function ExportButton({
   disabled?: boolean
   onClick: () => void
   isExcel?: boolean
+  variant?: 'pdf' | 'word'
 }) {
+  const variantClass =
+    variant === 'pdf'
+      ? 'border border-[#B91C1C] bg-[#B91C1C] text-white hover:bg-[#991B1B]'
+      : variant === 'word'
+        ? 'border border-[#1E40AF] bg-[#1E40AF] text-white hover:bg-[#1E3A8A]'
+        : null
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
       className={
-        isExcel
-          ? 'inline-flex min-h-[4rem] items-center justify-center gap-8 rounded-xl border border-[#15803D] bg-[#15803D] px-16 py-10 text-[1.35rem] font-semibold leading-[1.4] text-white transition-colors hover:bg-[#166534] disabled:opacity-60'
+        variantClass
+          ? `inline-flex min-h-[4rem] items-center justify-center gap-8 rounded-xl px-16 py-10 text-[1.35rem] font-semibold leading-[1.4] transition-colors disabled:opacity-60 ${variantClass}`
+          : isExcel
+          ? 'inline-flex min-h-[4rem] items-center justify-center gap-8 rounded-xl border border-[#166534] bg-[#166534] px-16 py-10 text-[1.35rem] font-semibold leading-[1.4] text-white transition-colors hover:bg-[#14532D] disabled:opacity-60'
           : 'btn-action-download inline-flex min-h-[4rem] items-center justify-center gap-8 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-10 text-[1.35rem] font-semibold leading-[1.4] text-[#008000] transition-colors hover:bg-[#F8FAFC] disabled:opacity-60'
       }
     >

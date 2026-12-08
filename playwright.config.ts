@@ -26,7 +26,7 @@ export default defineConfig({
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     /* Base URL to use in actions like `await page.goto('')`. */
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: `http://127.0.0.1:${process.env.E2E_WEB_PORT || '4173'}`,
 
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
@@ -72,9 +72,9 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 4173',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: !process.env.CI,
+    command: `node node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${process.env.E2E_WEB_PORT || '4173'} --strictPort`,
+    url: `http://127.0.0.1:${process.env.E2E_WEB_PORT || '4173'}`,
+    reuseExistingServer: process.env.E2E_MANAGED_SERVER === '1' || (!process.env.CI && !process.env.E2E_API_BASE_URL),
     timeout: 60_000,
   },
 });

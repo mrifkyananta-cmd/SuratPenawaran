@@ -16,7 +16,7 @@ const staffUser = 'staff_it'
 const staffPassword = 'StaffItPassword#2026'
 const authSecret = 'integration-test-auth-secret-32chars-minimum!!'
 const nonce = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-const ids = { quote: null, purchaseOrders: [], invoices: [], payments: [], letterDocs: [] }
+const ids = { quote: null, quoteIn: null, templatedQuote: null, template: null, extraQuotes: [], purchaseOrders: [], invoices: [], payments: [], letterDocs: [] }
 let server
 let baseUrl
 let adminAuthToken = ''
@@ -73,7 +73,12 @@ async function cleanDatabase() {
     await Promise.all(attachments.map((item) => fs.unlink(path.join(__dirname, '..', 'uploads', item.filename)).catch(() => {})))
     await prisma.payment.deleteMany({ where: { id: { in: ids.payments } } })
   }
-  if (ids.invoices.length) await prisma.invoice.deleteMany({ where: { id: { in: ids.invoices } } })
+  if (ids.invoices.length) {
+    const archives = await prisma.libraryDocument.findMany({ where: { invoiceId: { in: ids.invoices } } })
+    await prisma.libraryDocument.deleteMany({ where: { invoiceId: { in: ids.invoices } } })
+    await Promise.all(archives.map((item) => fs.unlink(path.join(__dirname, '..', 'uploads', item.filename)).catch(() => {})))
+    await prisma.invoice.deleteMany({ where: { id: { in: ids.invoices } } })
+  }
   if (ids.purchaseOrders.length) {
     const attachments = await prisma.purchaseOrderAttachment.findMany({ where: { purchaseOrderId: { in: ids.purchaseOrders } } })
     await prisma.purchaseOrderAttachment.deleteMany({ where: { purchaseOrderId: { in: ids.purchaseOrders } } })
@@ -81,6 +86,10 @@ async function cleanDatabase() {
     await prisma.purchaseOrder.deleteMany({ where: { id: { in: ids.purchaseOrders } } })
   }
   if (ids.quote) await prisma.quotation.deleteMany({ where: { id: ids.quote } })
+  if (ids.extraQuotes.length) await prisma.quotation.deleteMany({ where: { id: { in: ids.extraQuotes } } })
+  if (ids.quoteIn) await prisma.quotation.deleteMany({ where: { id: ids.quoteIn } })
+  if (ids.templatedQuote) await prisma.quotation.deleteMany({ where: { id: ids.templatedQuote } })
+  if (ids.template) await prisma.letterTemplate.deleteMany({ where: { id: ids.template } })
 }
 
 async function main() {
@@ -111,6 +120,7 @@ async function main() {
     env: {
       ...process.env,
       NODE_ENV: 'test',
+      DOCUMENT_DATA_DIR: path.join(__dirname, '..', '..', 'tmp', `rules-${nonce}`),
       DATABASE_URL: testDatabaseUrl,
       PORT: String(port),
       PAYMENT_VERIFICATION_TOKEN: token,
@@ -196,7 +206,7 @@ async function main() {
   }
 
   const quotePayload = {
-    number: `QT-IT-${nonce}`, recipient: 'Customer Integration', address: 'Jalan Test', city: 'Jakarta', date: new Date().toISOString().slice(0, 10),
+    number: '', recipient: 'Customer Integration', address: 'Jalan Test', city: 'Jakarta', date: new Date().toISOString().slice(0, 10),
     validityDays: '30', senderCompany: 'PT Luma Test', introduction: 'Intro Test', signer: 'Budi Santoso', position: 'Direktur', email: 'test@luma.id', phone: '081111',
     taxEnabled: true, taxMode: 'manual', taxRate: 10, taxManualAmount: 0, type: 'Barang', status: 'Approved', title: 'Item snapshot test',
     followUpDate: new Date().toISOString().slice(0, 10), followUpStatus: 'Terjadwal', followUpNotes: 'Follow up test note',
@@ -208,10 +218,70 @@ async function main() {
   assert.equal(invalidQuotation.status, 400, 'Invalid calendar dates must be rejected by the API.')
   const quote = ok(await request('/api/quotations', { method: 'POST', body: quotePayload }), 201)
   ids.quote = quote.id
+  assert.match(quote.number, /^QT-OUT-\d{6}-\d+$/, 'New Quotation Out should receive an automatic number.')
+  quotePayload.number = quote.number
   assert.equal(quote.items.length, 1)
   assert.equal(quote.followUpStatus, 'Terjadwal')
   assert.equal(quote.followUpNotes, 'Follow up test note')
-  assert.equal((await request('/api/quotations', { method: 'POST', body: quotePayload })).status, 409, 'Duplicate quotation number must be rejected.')
+  const regeneratedQuote = ok(await request('/api/quotations', { method: 'POST', body: quotePayload }), 201)
+  ids.extraQuotes.push(regeneratedQuote.id)
+  assert.notEqual(regeneratedQuote.number, quote.number, 'A preview number consumed by another quotation must be regenerated.')
+
+  const quoteInPayload = {
+    ...quotePayload,
+    number: '',
+    direction: 'IN',
+    templateId: null,
+    recipient: 'Supplier Integration',
+    items: [{ description: 'Supplier Snapshot', quantity: 2, unit: 'pcs', unitPrice: 5000, discount: 0, taxRate: 10 }],
+  }
+  const quoteIn = ok(await request('/api/quotations', { method: 'POST', body: quoteInPayload }), 201)
+  ids.quoteIn = quoteIn.id
+  assert.match(quoteIn.number, /^QT-IN-\d{6}-\d+$/, 'New Quotation In should receive an automatic number.')
+  assert.equal(quoteIn.templateId, null, 'Quotation In must be creatable without a template.')
+
+  const customTemplate = await prisma.letterTemplate.create({ data: {
+    name: `Quotation In Template ${nonce}`, letterType: 'SURAT_PENAWARAN', originalFilename: 'quotation-in.docx',
+    storedFilename: `quotation-in-${nonce}.docx`, fileFormat: 'docx', fileSize: 128,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', createdBy: adminUser,
+  } })
+  ids.template = customTemplate.id
+  const templatedQuote = ok(await request('/api/quotations', { method: 'POST', body: {
+    ...quoteInPayload, number: '', templateId: customTemplate.id, recipient: 'Supplier With Template',
+  } }), 201)
+  ids.templatedQuote = templatedQuote.id
+  assert.equal(templatedQuote.templateId, customTemplate.id)
+  assert.equal(templatedQuote.template.id, customTemplate.id, 'Selected custom template relation must persist on Quotation.')
+
+  const poOut = ok(await request('/api/purchase-orders', { method: 'POST', body: {
+    direction: 'OUT', date: quoteInPayload.date, receivedAt: quoteInPayload.date,
+    recipient: quoteIn.recipient, quotationId: quoteIn.id,
+  } }), 201)
+  ids.purchaseOrders.push(poOut.id)
+  assert.equal(poOut.quotationId, quoteIn.id)
+  assert.equal(poOut.quotation.number, quoteIn.number)
+  assert.equal(poOut.items[0].description, 'Supplier Snapshot')
+
+  const changedQuoteIn = { ...quoteInPayload, number: quoteIn.number, title: 'Changed source', items: [{ description: 'Changed source item', quantity: 1, unit: 'pcs', unitPrice: 99000, discount: 0, taxRate: 0 }] }
+  ok(await request(`/api/quotations/${quoteIn.id}`, { method: 'PUT', body: changedQuoteIn }))
+  const poSnapshot = ok(await request(`/api/purchase-orders/${poOut.id}`))
+  assert.equal(poSnapshot.quotation.number, quoteIn.number)
+  assert.equal(poSnapshot.items[0].description, 'Supplier Snapshot', 'PO items remain a snapshot after the source Quotation changes.')
+
+  const invoiceInFromPO = ok(await request('/api/invoices', { method: 'POST', body: {
+    direction: 'IN', customerName: poOut.recipient, dueDate: quoteInPayload.date, purchaseOrderId: poOut.id,
+  } }), 201)
+  ids.invoices.push(invoiceInFromPO.id)
+  assert.equal(invoiceInFromPO.quotationId, quoteIn.id, 'Invoice created from PO must keep the source Quotation relation.')
+  assert.equal(invoiceInFromPO.quotation.number, quoteIn.number)
+  assert.equal(invoiceInFromPO.items[0].description, 'Supplier Snapshot', 'Invoice created from PO must snapshot PO items.')
+
+  const invoiceInDirect = ok(await request('/api/invoices', { method: 'POST', body: {
+    direction: 'IN', customerName: quoteIn.recipient, dueDate: quoteInPayload.date, quotationId: quoteIn.id,
+  } }), 201)
+  ids.invoices.push(invoiceInDirect.id)
+  assert.equal(invoiceInDirect.quotationId, quoteIn.id)
+  assert.equal(invoiceInDirect.items[0].description, 'Changed source item', 'Invoice created from Quotation uses the selected source items.')
 
   const statusChanged = ok(await request(`/api/quotations/${quote.id}/status`, { method: 'PATCH', body: { status: 'Follow Up' } }))
   assert.equal(statusChanged.status, 'Follow Up')
@@ -346,8 +416,38 @@ async function main() {
   assert.equal(snapshotAfterQuoteEdit.items[0].description, 'Barang Snapshot')
   assert.equal(snapshotAfterQuoteEdit.items[0].unitPrice, '5000')
 
-  const issued = ok(await request(`/api/invoices/${invoice.id}/issue`, { method: 'PATCH', body: {} }))
+  const originalBody = { ...invoice, issueDate: invoice.issueDate?.slice(0, 10), dueDate: invoice.dueDate.slice(0, 10) }
+  ok(await request(`/api/invoices/${invoice.id}`, { method: 'PUT', body: { ...originalBody, customerName: 'Revisi draft', items: [{ description: 'Item revisi', quantity: '3', unit: 'pcs', unitPrice: '100', discount: '0', taxRate: '0' }] } }))
+  const versionLog = ok(await request(`/api/audit-logs?entityId=${invoice.id}`)).find(log => log.changes?._invoiceVersion)
+  assert.ok(versionLog, 'Invoice version must be committed together with its update.')
+  const restoredDraft = ok(await request(`/api/audit-logs/${versionLog.id}/restore`, { method: 'POST', body: {} }))
+  assert.equal(restoredDraft.total, invoice.total)
+  assert.equal(restoredDraft.customerName, invoice.customerName)
+  assert.deepEqual(restoredDraft.items.map(item => item.description).sort(), invoice.items.map(item => item.description).sort())
+  const issueAttempts = await Promise.all([request(`/api/invoices/${invoice.id}/issue`, { method: 'PATCH', body: {} }), request(`/api/invoices/${invoice.id}/issue`, { method: 'PATCH', body: {} })])
+  assert.deepEqual(issueAttempts.map(result => result.status).sort(), [200, 409])
+  const issued = issueAttempts.find(result => result.status === 200).body
   assert.equal(issued.status, 'ISSUED')
+  const archived = ok(await request(`/api/invoices/${invoice.id}/archive`))
+  const archivedBytes = await fetch(`${baseUrl}${archived.url}`, { headers: { Authorization: `Bearer ${adminAuthToken}` } }).then(response => response.arrayBuffer())
+  assert.equal(Buffer.from(archivedBytes).subarray(0, 5).toString(), '%PDF-')
+  const archivedRow = await prisma.libraryDocument.findFirst({ where: { invoiceId: invoice.id, systemManaged: true } })
+  assert.equal(await prisma.libraryDocument.count({ where: { invoiceId: invoice.id, systemManaged: true } }), 1)
+  assert.equal((await request(`/api/library/${archivedRow.id}`, { method: 'PATCH', body: { title: 'ubah arsip' } })).status, 409)
+  assert.equal((await request(`/api/library/${archivedRow.id}`, { method: 'DELETE' })).status, 409)
+  assert.equal((await request(`/api/invoices/${invoice.id}`, { method: 'DELETE' })).status, 409)
+  assert.equal((await request(`/api/audit-logs/${versionLog.id}/restore`, { method: 'POST', body: {} })).status, 409)
+
+  const JSZip = require('jszip')
+  const zip = new JSZip()
+  zip.file('word/document.xml', '<w:document><w:p><w:r><w:t>ZEITINDEXALPHA invoice supporting text</w:t></w:r></w:p></w:document>')
+  const supportForm = new FormData()
+  supportForm.set('file', new Blob([await zip.generateAsync({ type: 'nodebuffer' })], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'support.docx')
+  supportForm.set('category', 'SPK')
+  supportForm.set('invoiceId', invoice.id)
+  const support = ok(await request('/api/library', { method: 'POST', body: supportForm }), 201)
+  assert.ok(ok(await request('/api/library?q=ZEITINDEXALPHA')).items.some(item => item.id === support.id), 'Search must include uploaded document contents.')
+  assert.equal((await request(`/api/library/${support.id}`, { method: 'DELETE' })).status, 204)
 
   const pending = ok(await request('/api/payments', { method: 'POST', body: {
     invoiceId: invoice.id, amount: '5000', paymentDate: quotePayload.date, method: 'Transfer Bank', reference: `TRX-${nonce}`, notes: 'partial test',
@@ -394,11 +494,17 @@ async function main() {
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 200))
     }
+    const unconfiguredLogin = await fetch(`${unconfiguredUrl}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: adminUser, password: adminPassword }),
+    })
+    assert.equal(unconfiguredLogin.status, 200)
+    const unconfiguredAuth = await unconfiguredLogin.json()
     const unconfVerify = await fetch(`${unconfiguredUrl}/api/payments/${pending.id}/verify`, {
       method: 'PATCH',
       headers: {
         'content-type': 'application/json',
-        Authorization: `Bearer ${adminAuthToken}`,
+        Authorization: `Bearer ${unconfiguredAuth.token}`,
         'x-payment-verification-token': token,
       },
       body: '{}',
@@ -549,7 +655,47 @@ async function main() {
   assert.equal(spUpdated.followUpDate, '2026-10-25')
   assert.equal(spUpdated.followUpStatus, 'Terjadwal')
   assert.equal(spUpdated.followUpNotes, 'Hubungi bagian pengadaan')
+  // Full-length version recovery must not silently truncate notes at 300 characters.
+  const longNotes = 'Catatan lengkap untuk pemulihan. '.repeat(30).trim()
+  ok(await request(`/api/quotations/${spCreated.id}`, { method: 'PUT', body: { ...spUpdated, notes: longNotes } }))
+  await new Promise(resolve => setTimeout(resolve, 200))
+  ok(await request(`/api/quotations/${spCreated.id}`, { method: 'PUT', body: { ...spUpdated, notes: 'Revisi singkat' } }))
+  let notesLog
+  for (let i = 0; i < 30 && !notesLog; i++) {
+    const logs = ok(await request(`/api/audit-logs?entityId=${spCreated.id}`))
+    notesLog = logs.find(log => log.changes?.notes?.to === 'Revisi singkat')
+    if (!notesLog) await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.equal(notesLog.changes.notes.from, longNotes)
+  assert.equal(ok(await request(`/api/audit-logs/${notesLog.id}/restore`, { method: 'POST', body: {} })).notes, longNotes)
   assert.equal((await request(`/api/quotations/${spCreated.id}`, { method: 'DELETE', authToken: adminAuthToken })).status, 204)
+
+  const rules = { defaultTaxRate: 12, retentionYears: { FAKTUR_PAJAK: 12, DEFAULT: 7 } }
+  ok(await request('/api/calculation-rules', { method: 'PUT', body: rules }))
+  assert.equal(ok(await request('/api/library/meta')).retentionYears.DEFAULT, 7)
+  const { execFileSync } = require('node:child_process')
+  const restartedRetention = execFileSync(process.execPath, ['-e', "require('./modules/documents.cjs').retentionDate('FAKTUR_PAJAK', new Date('2026-01-01')).then(d=>console.log(d.toISOString()))"], {
+    cwd: path.join(__dirname, '..'), encoding: 'utf8',
+    env: { ...process.env, DOCUMENT_DATA_DIR: path.join(__dirname, '..', '..', 'tmp', `rules-${nonce}`) },
+  }).trim()
+  assert.equal(restartedRetention, '2038-01-01T00:00:00.000Z')
+  const form = new FormData()
+  form.set('file', new Blob(['%PDF-1.4\n%%EOF'], { type: 'application/pdf' }), 'private.pdf')
+  form.set('category', 'FAKTUR_PAJAK')
+  form.set('confidential', 'true')
+  form.set('documentDate', '2026-01-01')
+  const confidentialDoc = ok(await request('/api/library', { method: 'POST', body: form }), 201)
+  assert.equal(confidentialDoc.retainUntil, '2038-01-01')
+  ok(await request(`/api/library/${confidentialDoc.id}`, { method: 'PATCH', body: { title: 'Rahasia' } }))
+  let privateLog
+  for (let i = 0; i < 30 && !privateLog; i++) {
+    privateLog = ok(await request(`/api/audit-logs?entityId=${confidentialDoc.id}`)).find(log => log.changes?.title)
+    if (!privateLog) await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(privateLog)
+  assert.deepEqual(ok(await request(`/api/audit-logs?entityId=${confidentialDoc.id}`, { authToken: staffAuthToken })), [])
+  assert.equal((await request(`/api/audit-logs/${privateLog.id}/restore`, { method: 'POST', body: {}, authToken: staffAuthToken })).status, 403)
+  assert.equal((await request(`/api/library/${confidentialDoc.id}`, { method: 'DELETE' })).status, 204)
 
   console.log('Billing integration passed: Auth + RBAC, protected /uploads, production startup validation, LetterDocument + PO sync, SuratPenawaran -> Quotation sync & field preservation, dashboard summary, PO + legacy import, invoice snapshot, payments, verification, cancellation, overpayment guard, concurrency, and persistence.')
 }

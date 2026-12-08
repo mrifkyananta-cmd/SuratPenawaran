@@ -10,6 +10,7 @@ import { countLines } from './textMetrics'
 import { COLUMN_WIDTHS_PT, TABLE_WIDTH_PT } from './documentLayout'
 import {
   getIntroduction,
+  getTermRows,
   loadTemplateModel,
   validityText,
 } from './templateModel'
@@ -25,6 +26,16 @@ function parseXml(source: string): XMLDocument {
     throw new Error('Template Excel tidak dapat dibaca.')
   }
   return xml
+}
+
+/** Mengubah logo hasil pemilih file (data URL) ke byte PNG untuk template Excel. */
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const commaIndex = dataUrl.indexOf(',')
+  if (commaIndex < 0 || !dataUrl.slice(0, commaIndex).includes('base64')) {
+    throw new Error('Format logo tidak valid.')
+  }
+  const binary = atob(dataUrl.slice(commaIndex + 1))
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
 }
 
 function xmlElement(xml: XMLDocument, name: string): Element {
@@ -371,6 +382,87 @@ async function dropCalcChain(zip: JSZip): Promise<void> {
   }
 }
 
+/**
+ * Logo template hanya berupa gambar header cetak (VML) yang tidak tampil di
+ * banyak aplikasi/tampilan Excel. Pindahkan menjadi gambar nyata di lembar
+ * kerja (kiri atas) supaya logo selalu terlihat.
+ */
+async function embedLogoInSheet(
+  zip: JSZip,
+  xml: XMLDocument,
+): Promise<void> {
+  const mediaName = Object.keys(zip.files).find((name) =>
+    /^xl\/media\/[^/]+\.png$/i.test(name),
+  )
+  const relsFile = zip.file('xl/worksheets/_rels/sheet1.xml.rels')
+  const typesFile = zip.file('[Content_Types].xml')
+  const legacy = xml.getElementsByTagNameNS(SHEET_NS, 'legacyDrawingHF')[0]
+
+  if (!mediaName || !relsFile || !typesFile || !legacy) return
+
+  const relId = legacy.getAttribute('r:id')
+  if (!relId) return
+
+  // Ganti referensi VML header menjadi referensi drawing.
+  const drawingEl = xml.createElementNS(SHEET_NS, 'drawing')
+  drawingEl.setAttributeNS(
+    'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+    'r:id',
+    relId,
+  )
+  legacy.parentNode?.replaceChild(drawingEl, legacy)
+
+  // Hilangkan gambar header (&G) agar logo tidak dobel saat dicetak.
+  const oddHeader = xml.getElementsByTagNameNS(SHEET_NS, 'oddHeader')[0]
+  if (oddHeader?.textContent) {
+    oddHeader.textContent = oddHeader.textContent.replace('&L&G', '&L')
+  }
+
+  // Beri ruang pada baris 1 untuk logo (sebelumnya hanya garis tipis).
+  const firstRow = rowElements(xml).find(
+    (row) => Number(row.getAttribute('r')) === 1,
+  )
+  firstRow?.setAttribute('ht', '58')
+  firstRow?.setAttribute('customHeight', '1')
+
+  const rels = await relsFile.async('string')
+  zip.file(
+    'xl/worksheets/_rels/sheet1.xml.rels',
+    rels.replace(
+      /(<Relationship\b[^>]*Id="[^"]*"[^>]*)Type="[^"]*vmlDrawing"([^>]*)Target="[^"]*"/,
+      (_m, before: string, after: string) =>
+        `${before}Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"${after}Target="../drawings/drawing1.xml"`,
+    ),
+  )
+
+  zip.remove('xl/drawings/vmlDrawing1.vml')
+  zip.remove('xl/drawings/_rels/vmlDrawing1.vml.rels')
+
+  const imageTarget = `../media/${mediaName.split('/').pop()}`
+
+  zip.file(
+    'xl/drawings/_rels/drawing1.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${imageTarget}"/></Relationships>`,
+  )
+
+  // Ukuran logo mengikuti template: 67,5 x 56,5 pt (12700 EMU per pt).
+  zip.file(
+    'xl/drawings/drawing1.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="857250" cy="717550"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Logo Perusahaan"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="857250" cy="717550"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`,
+  )
+
+  const types = await typesFile.async('string')
+  if (!types.includes('/xl/drawings/drawing1.xml')) {
+    zip.file(
+      '[Content_Types].xml',
+      types.replace(
+        '</Types>',
+        '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>',
+      ),
+    )
+  }
+}
+
 /** Isi template Excel bawaan; gaya, logo, dan syarat tetap dari template. */
 export async function createQuotationExcel(
   data: QuotationData & { ppnAmount?: number },
@@ -392,6 +484,13 @@ export async function createQuotationExcel(
     zip = await JSZip.loadAsync(templateBytes)
   } catch {
     throw new Error('File template Excel tidak valid.')
+  }
+
+  // Gambar dari formulir selalu dikonversi menjadi PNG. Menimpa media logo
+  // bawaan mempertahankan seluruh tata letak workbook/template.
+  if (data.logoImage) {
+    const mediaName = Object.keys(zip.files).find((name) => /^xl\/media\/[^/]+\.png$/i.test(name))
+    if (mediaName) zip.file(mediaName, dataUrlToBytes(data.logoImage))
   }
 
   const sheetFile = zip.file('xl/worksheets/sheet1.xml')
@@ -497,6 +596,42 @@ export async function createQuotationExcel(
     `SUM(F${totalRow}:F${taxRow})`,
   )
 
+  // Term and Condition / Persyaratan (opsional: dapat diisi atau dikosongkan).
+  const termRows = getTermRows(data, model)
+  if (termRows.length === 0) {
+    setText(xml, `A${20 + delta}`, '')
+    for (let i = 0; i < 4; i += 1) {
+      setText(xml, `A${21 + i + delta}`, '')
+      setText(xml, `B${21 + i + delta}`, '')
+    }
+  } else if (data.termsText !== undefined) {
+    setText(xml, `A${20 + delta}`, model.termsTitle || 'Term and Condition')
+    for (let i = 0; i < 4; i += 1) {
+      const r = 21 + i + delta
+      if (i < 3) {
+        const entry = termRows[i]
+        setText(xml, `A${r}`, entry?.no ?? '')
+        setText(xml, `B${r}`, entry?.text ?? '')
+      } else {
+        const remaining = termRows.slice(3)
+        if (remaining.length === 0) {
+          setText(xml, `A${r}`, '')
+          setText(xml, `B${r}`, '')
+        } else if (remaining.length === 1) {
+          setText(xml, `A${r}`, remaining[0].no)
+          setText(xml, `B${r}`, remaining[0].text)
+        } else {
+          setText(xml, `A${r}`, remaining[0].no)
+          setText(
+            xml,
+            `B${r}`,
+            [remaining[0].text, ...remaining.slice(1).map((t) => `${t.no} ${t.text}`)].join(' | '),
+          )
+        }
+      }
+    }
+  }
+
   // Informasi perusahaan dan penandatangan.
   setText(xml, `A${29 + delta}`, data.senderCompany ?? '')
   setText(xml, `A${36 + delta}`, data.signer ?? '')
@@ -505,6 +640,7 @@ export async function createQuotationExcel(
   setText(xml, `A${40 + delta}`, data.phone ?? '')
 
   updateSheetMetadata(xml, delta)
+  await embedLogoInSheet(zip, xml)
 
   zip.file(
     'xl/worksheets/sheet1.xml',

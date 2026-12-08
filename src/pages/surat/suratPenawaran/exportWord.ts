@@ -16,6 +16,7 @@ import { loadTemplateModel } from './templateModel'
 type QuotationDataWithImages = QuotationData & {
   signatureImage?: string
   stampImage?: string
+  logoImage?: string
 }
 
 /** Poin -> twip (satuan Word; 1 poin = 20 twip). */
@@ -306,10 +307,11 @@ export async function createQuotationWord(
 
   const logoWidth = twip(70)
 
-  const logo = model.logo
+  const logoBytes = data.logoImage ? dataUrlToUint8Array(data.logoImage) : model.logo
+  const logo = logoBytes
     ? new ImageRun({
         type: 'png',
-        data: model.logo,
+      data: logoBytes,
         transformation: {
           width: (67.5 * 4) / 3,
           height: (56.5 * 4) / 3,

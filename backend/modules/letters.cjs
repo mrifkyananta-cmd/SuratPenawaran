@@ -335,6 +335,17 @@ function createLettersRouter() {
           const amount = computeSuratPesananAmount(body.payload)
           const quotationId =
             typeof body.quotationId === 'string' && body.quotationId.trim() ? body.quotationId.trim() : null
+          const sourcePo = linkedPoId
+            ? await tx.purchaseOrder.findUnique({ where: { id: linkedPoId } })
+            : await tx.purchaseOrder.findUnique({ where: { poNumber } })
+          const direction = sourcePo?.direction || 'OUT'
+          if (sourcePo && (sourcePo.status === 'CANCELLED' || await tx.invoice.count({ where: { purchaseOrderId: sourcePo.id, status: { not: 'CANCELLED' } } }))) {
+            throw Object.assign(new Error('PO dibatalkan atau memiliki invoice aktif dan tidak dapat disinkronkan.'), { status: 409 })
+          }
+          if (quotationId) {
+            const quote = await tx.quotation.findUnique({ where: { id: quotationId } })
+            if (!quote || quote.direction === direction) throw Object.assign(new Error('Arah PO harus berlawanan dengan quotation asal.'), { status: 400 })
+          }
 
           if (linkedPoId) {
             const existingPo = await tx.purchaseOrder.findUnique({ where: { id: linkedPoId } })
@@ -378,6 +389,7 @@ function createLettersRouter() {
                   quotationId,
                   status: 'RECEIVED',
                   source: 'SURAT_PESANAN',
+                  direction,
                   notes: title,
                 },
               })
@@ -437,6 +449,7 @@ function createLettersRouter() {
         return res.status(409).json({ error: 'Nomor PO pada Surat Pesanan sudah digunakan oleh PO lain.' })
       }
       console.error('Save letter-document error:', error?.code || error?.name || 'unknown')
+      if ([400, 409].includes(error.status)) return res.status(error.status).json({ error: error.message })
       return res.status(500).json({ error: 'Gagal menyimpan dokumen surat.' })
     }
   }

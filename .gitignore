@@ -26,6 +26,9 @@ dist-ssr
 
 # Environment variables file
 .env
+.env.*
+!.env.example
+!.env.production.example
 
 # Playwright
 /test-results/
@@ -33,3 +36,17 @@ dist-ssr
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Local proposal audit artifacts (may contain document data)
+/backend/uploads/
+/backend/data/backup-status.json
+/backend/data/calculation-rules.json
+/tmp/
+/docs/~$*
+/docs/Aplikasi_Integrasi_Dokumen_Reporting_v1.1.docx
+/tmp/audit-backups/
+/tmp/audit-runner.cjs
+/tmp/e2e-document-data/
+/tmp/rules-*/
+/tmp/backup-scheduler-*/
+/tmp/proposal-test-results.json

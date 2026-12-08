@@ -85,3 +85,7 @@ npx prisma migrate deploy
   ```powershell
   npx playwright test --project=chromium
   ```
+
+Untuk menjalankan Chromium pada database UAT lokal, gunakan `node scripts/test-proposal.cjs`. Runner menyiapkan identitas admin dan staf khusus pengujian serta kode verifikasi sementara. Untuk Playwright yang mengakses server uji yang sudah berjalan, sediakan `E2E_USERNAME`, `E2E_PASSWORD`, `E2E_STAFF_USERNAME`, `E2E_STAFF_PASSWORD`, dan `E2E_PAYMENT_TOKEN` yang sesuai dengan server tersebut.
+
+Mode demo `node scripts/test-proposal.cjs --serve` memerlukan kata sandi admin, kata sandi staf, dan kode verifikasi UAT melalui variabel di atas. Nama akun demo bawaan adalah `uat-admin` dan `uat-staff`. Gunakan nilai khusus demo dari pengelola lingkungan uji. Simpan nilai tersebut di luar Git.

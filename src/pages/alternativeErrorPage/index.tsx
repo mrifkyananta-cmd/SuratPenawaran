@@ -5,7 +5,7 @@ export default function AlternatifErrorPage({
   image = ImgNotFound,
   judul = 'Halaman Tidak Ditemukan',
   kode = '404',
-  nama = 'Luma',
+  nama = 'SKS',
 }: {
   image?: string
   nama?: string

@@ -7,11 +7,13 @@ import {
   PurchaseOrderPage,
   InvoicePage,
   PaymentPage,
+  ManajemenAkunPage,
 } from './loadables'
 import SuratPenawaran from '@/pages/surat/suratPenawaran'
 import SuratPermintaanBarang from '@/pages/surat/suratPermintaanBarang'
 import SuratPesanan from '@/pages/surat/suratPesanan'
 import SuratPerjanjianJualBeli from '@/pages/surat/suratPerjanjianJualBeli'
+import { getAuthSession } from '@/utils/billingApi'
 
 const VALID_SURAT_SLUGS = new Set([
   'surat-penawaran',
@@ -27,6 +29,17 @@ function LegacySuratRedirect() {
     return <Navigate to={`/quotation/${slug}${location.search}`} state={location.state} replace />
   }
   return <Navigate to={`/quotation${location.search}`} state={location.state} replace />
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const session = getAuthSession()
+  if (!session) {
+    return null
+  }
+  if (session.user.role !== 'ADMIN') {
+    return <Navigate to="/" replace />
+  }
+  return <>{children}</>
 }
 
 export const router = createBrowserRouter([
@@ -61,6 +74,14 @@ export const router = createBrowserRouter([
       { path: 'po', element: <PurchaseOrderPage /> },
       { path: 'invoice', element: <InvoicePage /> },
       { path: 'bukti-bayar', element: <PaymentPage /> },
+      {
+        path: 'manajemen-akun',
+        element: (
+          <AdminRoute>
+            <ManajemenAkunPage />
+          </AdminRoute>
+        ),
+      },
       {
         path: 'surat',
         element: <LegacySuratRedirect />,

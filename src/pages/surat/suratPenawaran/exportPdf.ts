@@ -32,6 +32,7 @@ export const IMAGE_SIZES = {
 type QuotationDataWithImages = QuotationData & {
   signatureImage?: string
   stampImage?: string
+  logoImage?: string
 }
 
 /** Tinggi satu baris teks font Calibri/Carlito = 1,22 x ukuran huruf. */
@@ -356,7 +357,13 @@ function buildDefinition(
 ) {
   const data = inputData as QuotationDataWithImages
 
-  const logoRun = model.logo
+  const logoRun = data.logoImage
+    ? {
+        image: data.logoImage,
+        width: 67.5,
+        height: 56.5,
+      }
+    : model.logo
     ? {
         image: `data:image/png;base64,${toBase64(model.logo)}`,
         width: 67.5,

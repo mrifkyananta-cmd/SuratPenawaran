@@ -3,7 +3,6 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardList,
-  Clock,
   FileText,
   ReceiptText,
   WalletCards,
@@ -12,6 +11,7 @@ import { useNavigate } from 'react-router-dom'
 import { billingRequest } from '@/utils/billingApi'
 import { DOCUMENT_CATEGORY_TOKENS, getSemanticStatusClass } from '@/utils/semanticTokens'
 import { getSlugFromType } from '@/pages/surat/templatesData'
+import SalesDocumentLibrary from '@/components/common/salesDocumentLibrary'
 
 type DashboardSummary = {
   quotations: {
@@ -93,10 +93,6 @@ export default function HomePage() {
             {loading ? '…' : (summary?.quotations.total ?? 0)}
           </p>
           <div className="mt-14 flex flex-wrap gap-12 text-[1.25rem]">
-            <span className={`inline-flex items-center gap-6 font-semibold leading-[1.35] ${getSemanticStatusClass('Pending')}`}>
-              <Clock size={13} className="shrink-0" />
-              Perlu Follow Up: {summary?.quotations.followUpNeeded ?? 0}
-            </span>
             <span className={`inline-flex items-center gap-6 font-normal leading-[1.35] ${getSemanticStatusClass('Draft')}`}>
               Draft: {summary?.quotations.draft ?? 0}
             </span>
@@ -190,7 +186,7 @@ export default function HomePage() {
                 type="button"
                 data-doc-category-badge={cat.code}
                 onClick={() => navigate(`/quotation/${getSlugFromType(cat.code)}?mode=new`)}
-                className={`inline-flex items-center text-[1.35rem] font-semibold leading-[1.35] transition-opacity hover:opacity-80 ${cat.badgeClass}`}
+                className={`inline-flex items-center text-[1.35rem] font-semibold leading-[1.35] rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] px-14 py-8 text-[#000000] transition-colors hover:bg-[#E2E8F0]`}
               >
                 <span>{cat.label}</span>
               </button>
@@ -198,6 +194,8 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      <SalesDocumentLibrary />
     </div>
   )
 }

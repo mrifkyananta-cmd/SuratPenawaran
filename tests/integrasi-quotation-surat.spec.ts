@@ -1,18 +1,19 @@
+import { uat } from './uat-credentials'
 import { test, expect } from '@playwright/test'
 import path from 'node:path'
 
-const ARTIFACT_DIR = 'C:/Users/User/.gemini/antigravity-cli/brain/1a63533a-8462-40c8-8ef7-b50de49d768c'
+const ARTIFACT_DIR = 'test-results/audit-artifacts'
 const FIXTURES_DIR = path.resolve('tests/fixtures')
 
 async function loginAdmin(page: any) {
   await page.goto('/')
-  const loginHeading = page.getByRole('heading', { name: 'Masuk ke Luma' })
+  const loginHeading = page.getByRole('heading', { name: 'Masuk ke SKS' })
   await expect(loginHeading).toBeVisible({ timeout: 15000 })
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('AdminLuma#2026')
-  await page.getByRole('button', { name: 'Masuk' }).click()
+  await page.getByLabel('Username').fill(uat.adminUsername)
+  await page.getByLabel('Password').fill(uat.adminPassword)
+  await page.getByRole('form', { name: 'Formulir login' }).getByRole('button', { name: 'Masuk' }).click()
   await expect(page.getByRole('dialog')).toContainText('Berhasil masuk', { timeout: 10000 })
-  await page.getByRole('button', { name: 'Mengerti' }).click()
+  await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 10000 })
 }
 
@@ -34,14 +35,14 @@ test.describe('Integrasi Menu Surat ke Menu Quotation — LUMA E2E', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await loginAdmin(page)
 
-    // 14. Pastikan menu Surat sudah tidak muncul di sidebar (Navigasi utama: Home, Quotation, PO, Invoice, Bukti Bayar)
+    // 14. Pastikan menu Surat dan Bukti Bayar mandiri sudah tidak muncul di sidebar (Navigasi utama: Home, Quotation, PO, Invoice & Pembayaran)
     const sidebarLinks = page.locator('aside a, nav a')
     await expect(page.getByRole('link', { name: 'Home' }).first()).toBeVisible()
     await expect(page.getByRole('link', { name: 'Quotation' }).first()).toBeVisible()
     await expect(page.getByRole('link', { name: 'PO', exact: true }).first()).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Invoice' }).first()).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Bukti Bayar' }).first()).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Invoice & Pembayaran' }).first()).toBeVisible()
     await expect(sidebarLinks.filter({ hasText: /^Surat$/ })).toHaveCount(0)
+    await expect(sidebarLinks.filter({ hasText: /^Bukti Bayar$/ })).toHaveCount(0)
 
     // 1. Buka menu Quotation
     await page.getByRole('link', { name: 'Quotation' }).first().click()
@@ -123,7 +124,7 @@ test.describe('Integrasi Menu Surat ke Menu Quotation — LUMA E2E', () => {
     await expect(page).toHaveURL(/\/quotation\/surat-penawaran/)
     await expect(page.getByRole('heading', { name: 'Surat Penawaran' })).toBeVisible()
 
-    await page.getByLabel('Nomor penawaran *').fill(numPenawaran)
+    await page.getByLabel(/Nomor penawaran/i).fill(numPenawaran)
     await page.getByLabel('Nama atau perusahaan tujuan *').fill('PT Mitra Integrasi Nusantara')
     await page.getByLabel('Alamat tujuan').fill('Jl. Jend. Sudirman Kav. 52, Jakarta')
 
@@ -132,11 +133,21 @@ test.describe('Integrasi Menu Surat ke Menu Quotation — LUMA E2E', () => {
     await expect(page).toHaveURL(/\/quotation/)
     await expect(templateModal).toBeVisible()
     await templateModal.locator('#btn-use-template-tpl-surat-penawaran').click()
-    await expect(page.getByLabel('Nomor penawaran *')).toHaveValue(numPenawaran)
+    await expect(page.getByLabel(/Nomor penawaran/i)).toHaveValue(numPenawaran)
     await expect(page.getByLabel('Nama atau perusahaan tujuan *')).toHaveValue('PT Mitra Integrasi Nusantara')
 
     // Pastikan live preview muncul di form Surat Penawaran
     await expect(page.getByAltText(/Halaman 1 dari/i)).toBeVisible({ timeout: 10000 })
+
+    // Uji fitur Term and Condition / Persyaratan (Opsional): bisa dikosongkan dan bisa diisi kembali
+    const termsTextarea = page.getByLabel('Term and Condition / Persyaratan (opsional)')
+    await expect(termsTextarea).toBeVisible()
+    await page.getByRole('button', { name: 'Kosongkan Persyaratan' }).click()
+    await expect(termsTextarea).toHaveValue('')
+    await page.getByRole('button', { name: 'Isi Bawaan Template' }).click()
+    await expect(termsTextarea).toContainText('Payment Term')
+    await termsTextarea.fill('1. Harga sudah termasuk PPN 11%\n2. Pembayaran maksimal 14 hari kalender')
+    await expect(termsTextarea).toHaveValue('1. Harga sudah termasuk PPN 11%\n2. Pembayaran maksimal 14 hari kalender')
 
     await page.screenshot({
       path: path.join(ARTIFACT_DIR, 'after-04-form-surat-penawaran-preview.png'),
@@ -214,8 +225,9 @@ test.describe('Integrasi Menu Surat ke Menu Quotation — LUMA E2E', () => {
     await filterJenis.selectOption('ALL')
 
     // 9 & 10. Buka kembali dokumen yang tersimpan, uji preview, edit, dan unduh
-    const downloadPromise = page.waitForEvent('download')
     await page.getByRole('button', { name: `Unduh ${numPenawaran}` }).click()
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('menuitem', { name: 'Unduh PDF' }).click()
     const download = await downloadPromise
     expect(download.suggestedFilename()).toContain('.pdf')
     await expect(page.locator('.swal2-modal')).toContainText('Dokumen berhasil diunduh', { timeout: 10000 })
@@ -246,13 +258,12 @@ test.describe('Integrasi Menu Surat ke Menu Quotation — LUMA E2E', () => {
     // Surat Pesanan yang disinkronkan ke PO harus terlihat di daftar PO
     await expect(page.getByText(numSp)).toBeVisible()
 
-    await page.getByRole('link', { name: 'Invoice' }).first().click()
+    await page.getByRole('link', { name: 'Invoice & Pembayaran' }).first().click()
     await expect(page).toHaveURL(/\/invoice$/)
-    await expect(page.getByRole('heading', { name: 'Invoice' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Invoice & Pembayaran' })).toBeVisible()
 
-    await page.getByRole('link', { name: 'Bukti Bayar' }).first().click()
-    await expect(page).toHaveURL(/\/bukti-bayar$/)
-    await expect(page.getByRole('heading', { name: 'Bukti Bayar' })).toBeVisible()
+    await page.getByRole('tab', { name: 'Bukti Pembayaran' }).click()
+    await expect(page.getByRole('tab', { name: 'Bukti Pembayaran' })).toHaveAttribute('aria-selected', 'true')
 
     // Uji Responsivitas pada 3 ukuran layar: Desktop 1440x900, Laptop 1280x720, Mobile 390x844
     await page.goto('/quotation')

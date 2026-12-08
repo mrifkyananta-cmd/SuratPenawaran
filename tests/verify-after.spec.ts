@@ -1,7 +1,8 @@
+import { uat } from './uat-credentials'
 import { test, expect, Page } from '@playwright/test'
 import path from 'node:path'
 
-const SCREENSHOTS_DIR = 'C:/Users/User/.gemini/antigravity-cli/brain/6283689a-f5b3-4a73-bb47-5eaf91474dcb/screenshots'
+const SCREENSHOTS_DIR = 'test-results/audit-artifacts'
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -12,12 +13,12 @@ const VIEWPORTS = [
 
 async function loginIfNeeded(page: Page) {
   await page.goto('/')
-  const loginHeading = page.getByRole('heading', { name: 'Masuk ke Luma' })
+  const loginHeading = page.getByRole('heading', { name: 'Masuk ke SKS' })
   if (await loginHeading.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await page.getByLabel('Username').fill('admin')
-    await page.getByLabel('Password').fill('AdminLuma#2026')
-    await page.getByRole('button', { name: 'Masuk' }).click()
-    const confirmBtn = page.getByRole('button', { name: 'Mengerti' })
+    await page.getByLabel('Username').fill(uat.adminUsername)
+    await page.getByLabel('Password').fill(uat.adminPassword)
+    await page.getByRole('form', { name: 'Formulir login' }).getByRole('button', { name: 'Masuk' }).click()
+    const confirmBtn = page.getByRole('button', { name: /^(OK|Mengerti)$/ })
     if (await confirmBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await confirmBtn.click()
     }

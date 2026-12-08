@@ -4,10 +4,11 @@
   "description": "",
   "main": "index.js",
 "scripts": {
-  "dev": "node server.cjs",
-  "start": "node server.cjs",
+  "dev": "prisma generate && node server.cjs",
+  "start": "prisma generate && node server.cjs",
   "postinstall": "prisma generate",
   "prisma:generate": "prisma generate",
+  "backup": "node scripts/backup.cjs",
   "test:integration": "node tests/billing.integration.cjs",
   "test": "node tests/billing.integration.cjs"
 },

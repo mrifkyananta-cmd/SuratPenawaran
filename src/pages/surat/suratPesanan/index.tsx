@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import pdfMake from 'pdfmake/build/pdfmake'
 import * as pdfFonts from 'pdfmake/build/vfs_fonts'
@@ -12,6 +12,7 @@ import 'dayjs/locale/id'
 import { ArrowLeft, CheckCircle2, Eye, FilePlus2, Plus, Save, Trash2 } from 'lucide-react'
 import { closeNotification, showConfirm, showError, showLoading, showSuccess, showWarning } from '@/utils/notifications'
 import { billingRequest } from '@/utils/billingApi'
+import { fetchNextNumber } from '@/utils/documentApi'
 import { ACTION_BUTTON_CLASSES, getDocumentCategoryStyle, getSemanticStatusClass } from '@/utils/semanticTokens'
 import ActiveTemplateBanner from '../components/ActiveTemplateBanner'
 import { downloadFilledDocxTemplate } from '../utils/docxTemplateFiller'
@@ -36,6 +37,7 @@ type StoredLetterDocument = {
 type PurchaseOrderRecord = {
   id: string
   poNumber: string
+  direction?: 'IN' | 'OUT'
   recipient: string
   date: string
   notes: string | null
@@ -54,6 +56,22 @@ type PurchaseOrderRecord = {
       unitPrice: number
     }>
   } | null
+}
+
+type QuotationInRecord = {
+  id: string
+  direction?: 'IN' | 'OUT'
+  number: string
+  recipient: string
+  address: string
+  city: string
+  phone: string
+  items: Array<{
+    description: string
+    quantity: number
+    unit: string
+    unitPrice: number
+  }>
 }
 
 function createEmptyFormData(): SuratPesananFormData {
@@ -109,13 +127,32 @@ export default function SuratPesanan() {
   })
   const [savedDocs, setSavedDocs] = useState<StoredLetterDocument[]>([])
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>([])
+  const [quotationsIn, setQuotationsIn] = useState<QuotationInRecord[]>([])
   const [selectedDocId, setSelectedDocId] = useState(urlDocId)
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(urlTemplateId || null)
   const [currentStatus, setCurrentStatus] = useState<string>('Draft')
   const [linkedPoId, setLinkedPoId] = useState('')
+  const [linkedQuoteId, setLinkedQuoteId] = useState('')
   const [syncToPo, setSyncToPo] = useState(true)
   const [saving, setSaving] = useState(false)
   const [showMobilePreview, setShowMobilePreview] = useState(false)
+  const numberEditedRef = useRef(false)
+
+  useEffect(() => {
+    if (urlDocId || selectedDocId || formData.nomor_surat.trim()) return
+    let active = true
+    void fetchNextNumber('PURCHASE_ORDER', 'OUT', dayjs().format('YYYY-MM-DD'))
+      .then((nextNumber) => {
+        if (active && !numberEditedRef.current) {
+          setFormData((prev) => (prev.nomor_surat.trim() ? prev : { ...prev, nomor_surat: nextNumber }))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     if (!urlDocId && !selectedDocId) {
@@ -129,12 +166,14 @@ export default function SuratPesanan() {
 
   const loadData = useCallback(async () => {
     try {
-      const [docs, pos] = await Promise.all([
+      const [docs, pos, quotes] = await Promise.all([
         billingRequest<StoredLetterDocument[]>('/letter-documents?type=SURAT_PESANAN'),
         billingRequest<PurchaseOrderRecord[]>('/purchase-orders'),
+        billingRequest<QuotationInRecord[]>('/quotations?direction=IN'),
       ])
       setSavedDocs(docs || [])
-      setPurchaseOrders(pos || [])
+      setPurchaseOrders((pos || []).filter((po) => po.direction !== 'IN'))
+      setQuotationsIn((quotes || []).filter((q) => q.direction === 'IN'))
       return { docs: docs || [], pos: pos || [] }
     } catch {
       return { docs: [], pos: [] }
@@ -161,6 +200,9 @@ export default function SuratPesanan() {
   }, [loadData, urlDocId, urlTemplateId])
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (e.target.name === 'nomor_surat') {
+      numberEditedRef.current = true
+    }
     setFormData((prev) => ({
       ...prev,
       [e.target.name]: e.target.value,
@@ -228,6 +270,7 @@ export default function SuratPesanan() {
     if (!poId) return
     const po = purchaseOrders.find((item) => item.id === poId)
     if (!po) return
+    if (po.quotationId) setLinkedQuoteId(po.quotationId)
 
     setFormData((prev) => ({
       ...prev,
@@ -241,6 +284,30 @@ export default function SuratPesanan() {
       vendor_kontak: po.quotation?.phone || prev.vendor_kontak,
       items: po.quotation?.items?.length
         ? po.quotation.items.map((item) => ({
+            nama: item.description,
+            jumlah: Number(item.quantity || 1),
+            satuan: item.unit || 'Pcs',
+            harga: Number(item.unitPrice || 0),
+          }))
+        : prev.items,
+    }))
+  }
+
+  const handleSelectQuotationIn = (quoteId: string) => {
+    setLinkedQuoteId(quoteId)
+    if (!quoteId) return
+    const quote = quotationsIn.find((item) => item.id === quoteId)
+    if (!quote) return
+
+    setFormData((prev) => ({
+      ...prev,
+      vendor_perusahaan: quote.recipient || prev.vendor_perusahaan,
+      vendor_nama: quote.recipient || prev.vendor_nama,
+      ref_penawaran: quote.number || prev.ref_penawaran,
+      vendor_alamat: [quote.address, quote.city].filter(Boolean).join(', ') || prev.vendor_alamat,
+      vendor_kontak: quote.phone || prev.vendor_kontak,
+      items: quote.items?.length
+        ? quote.items.map((item) => ({
             nama: item.description,
             jumlah: Number(item.quantity || 1),
             satuan: item.unit || 'Pcs',
@@ -272,6 +339,7 @@ export default function SuratPesanan() {
             date: dayjs().format('YYYY-MM-DD'),
             status: targetStatus,
             purchaseOrderId: linkedPoId || null,
+            quotationId: linkedQuoteId || null,
             syncPurchaseOrder: syncToPo,
             notes: formData.syarat_bayar || 'Dibuat melalui Surat Pesanan.',
             payload: formData,
@@ -480,12 +548,26 @@ export default function SuratPesanan() {
             </select>
 
             <select
+              aria-label="Muat dari Quotation In (Pemasok)"
+              value={linkedQuoteId}
+              onChange={(e) => handleSelectQuotationIn(e.target.value)}
+              className="min-w-[22rem] flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:bg-[#FFFFFF] focus:outline-none"
+            >
+              <option value="">— Muat dari Quotation In (Pemasok) —</option>
+              {quotationsIn.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.number} — {q.recipient}
+                </option>
+              ))}
+            </select>
+
+            <select
               aria-label="Muat dari Purchase Order (/po)"
               value={linkedPoId}
               onChange={(e) => handleSelectPO(e.target.value)}
               className="min-w-[22rem] flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:bg-[#FFFFFF] focus:outline-none"
             >
-              <option value="">— Hubungkan / Muat dari PO (/po) —</option>
+              <option value="">— Hubungkan / Muat dari PO Out (/po) —</option>
               {purchaseOrders.map((po) => (
                 <option key={po.id} value={po.id}>
                   {po.poNumber} — {po.recipient}
@@ -669,10 +751,41 @@ export default function SuratPesanan() {
             </div>
           ))}
 
-          <h2 className="mt-8 text-[2rem] font-semibold text-[#000000]">Ketentuan Pengiriman & Pembayaran</h2>
-          <FormInput name="alamat_kirim" value={formData.alamat_kirim} onChange={handleChange} placeholder="Alamat Pengiriman" />
-          <FormInput name="tgl_kirim" value={formData.tgl_kirim} onChange={handleChange} placeholder="Jadwal / Batas Pengiriman" />
-          <FormInput name="syarat_bayar" value={formData.syarat_bayar} onChange={handleChange} placeholder="Syarat Pembayaran" />
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-10">
+            <h2 className="text-[2rem] font-semibold text-[#000000]">Ketentuan Pengiriman & Pembayaran (Opsional)</h2>
+            <div className="flex flex-wrap items-center gap-8">
+              <button
+                type="button"
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    tgl_kirim: 'Maksimal 7 hari kerja setelah PO diterbitkan',
+                    syarat_bayar: 'Transfer Bank TOP 30 hari setelah invoice diterima',
+                  }))
+                }
+                className="inline-flex min-h-[3.4rem] items-center rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-6 text-[1.25rem] font-medium text-[#000000] transition-colors hover:bg-[#F1F5F9]"
+              >
+                Isi Bawaan Template
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    alamat_kirim: '',
+                    tgl_kirim: '',
+                    syarat_bayar: '',
+                  }))
+                }
+                className="inline-flex min-h-[3.4rem] items-center rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-6 text-[1.25rem] font-medium text-[#000000] transition-colors hover:bg-[#F1F5F9]"
+              >
+                Kosongkan Persyaratan
+              </button>
+            </div>
+          </div>
+          <FormInput name="alamat_kirim" value={formData.alamat_kirim} onChange={handleChange} placeholder="Alamat Pengiriman (opsional)" />
+          <FormInput name="tgl_kirim" value={formData.tgl_kirim} onChange={handleChange} placeholder="Jadwal / Batas Pengiriman (opsional)" />
+          <FormInput name="syarat_bayar" value={formData.syarat_bayar} onChange={handleChange} placeholder="Syarat Pembayaran (opsional)" />
 
           <FormTextArea name="penutup" value={formData.penutup} onChange={handleChange} placeholder="Kalimat Penutup" rows={3} />
 

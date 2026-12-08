@@ -14,7 +14,7 @@ const baseOptions = {
 }
 
 function showMessage(icon: SweetAlertIcon, title: string, text?: string) {
-  return Swal.fire({ ...baseOptions, icon, title, text, confirmButtonText: 'Mengerti' })
+  return Swal.fire({ ...baseOptions, icon, title, text, confirmButtonText: 'OK' })
 }
 
 export const showSuccess = (title: string, text?: string) => showMessage('success', title, text)
