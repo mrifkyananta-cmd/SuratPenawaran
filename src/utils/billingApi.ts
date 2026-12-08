@@ -1,5 +1,6 @@
 const configuredApiOrigin = import.meta.env.VITE_API_BASE_URL?.trim()
-const defaultApiOrigin = import.meta.env.DEV ? 'http://localhost:3001' : ''
+const isLocalHost = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname)
+const defaultApiOrigin = import.meta.env.DEV && isLocalHost ? 'http://localhost:3001' : ''
 export const API_ORIGIN = (configuredApiOrigin || defaultApiOrigin).replace(/\/+$/, '').replace(/\/api$/, '')
 const API_BASE = `${API_ORIGIN}/api`
 
@@ -7,7 +8,8 @@ const AUTH_STORAGE_KEY = 'luma-auth-session'
 
 export type AuthUser = {
   username: string
-  role: 'ADMIN' | 'STAFF'
+  role: 'ADMIN' | 'STAFF' | 'FINANCE' | 'HR' | 'USER'
+  fullName?: string
 }
 
 export type AuthSession = {
@@ -100,6 +102,27 @@ export async function loginRequest(username: string, password: string): Promise<
   const body = (await response.json().catch(() => null)) as (AuthSession & { error?: string }) | null
   if (!response.ok || !body?.token || !body?.user) {
     throw new Error(body?.error || 'Login gagal. Periksa username dan password.')
+  }
+  const session: AuthSession = { user: body.user, token: body.token }
+  setAuthSession(session)
+  return session
+}
+
+export async function registerRequest(data: {
+  fullName: string
+  username: string
+  password: string
+  confirmPassword: string
+}): Promise<AuthSession> {
+  const response = await nativeFetch(apiUrl('/auth/register'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(data),
+  })
+  const body = (await response.json().catch(() => null)) as (AuthSession & { error?: string }) | null
+  if (!response.ok || !body?.token || !body?.user) {
+    throw new Error(body?.error || 'Pendaftaran akun gagal. Silakan coba kembali.')
   }
   const session: AuthSession = { user: body.user, token: body.token }
   setAuthSession(session)

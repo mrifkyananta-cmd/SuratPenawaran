@@ -187,15 +187,29 @@ export function generatePdfDefinition(data: SuratPesananFormData): PdfDocDefinit
         },
         margin: [0, 0, 0, 15],
       },
-      {
-        text: [
-          { text: 'Ketentuan Pengiriman & Pembayaran:\n', bold: true },
-          `1. Alamat Pengiriman : ${data.alamat_kirim || '-'}\n`,
-          `2. Tanggal Pengiriman : ${data.tgl_kirim || 'Sesuai kesepakatan'}\n`,
-          `3. Cara Pembayaran    : ${data.syarat_bayar || 'Transfer bank setelah invoice diterima'}\n\n`,
-        ],
-        margin: [0, 0, 0, 5],
-      },
+      ...(() => {
+        const terms: string[] = []
+        if ((data.alamat_kirim || '').trim()) {
+          terms.push(`Alamat Pengiriman : ${data.alamat_kirim.trim()}`)
+        }
+        if ((data.tgl_kirim || '').trim()) {
+          terms.push(`Tanggal Pengiriman : ${data.tgl_kirim.trim()}`)
+        }
+        if ((data.syarat_bayar || '').trim()) {
+          terms.push(`Cara Pembayaran    : ${data.syarat_bayar.trim()}`)
+        }
+        if (terms.length === 0) return []
+        return [
+          {
+            text: [
+              { text: 'Ketentuan Pengiriman & Pembayaran:\n', bold: true },
+              ...terms.map((line, index) => `${index + 1}. ${line}\n`),
+              '\n',
+            ],
+            margin: [0, 0, 0, 5] as [number, number, number, number],
+          },
+        ]
+      })(),
       {
         text:
           data.penutup ||

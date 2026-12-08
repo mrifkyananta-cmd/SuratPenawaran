@@ -5,6 +5,7 @@ import {
 } from './quotationShared'
 import {
   getIntroduction,
+  getTermRows,
   validityText,
   type TemplateModel,
 } from './templateModel'
@@ -220,19 +221,24 @@ rows.push(
 rows.push(total(model.labelGrandTotal, grandTotal, 'yellow', 15.5))
   rows.push(blank(15.5), blank(14.5))
 
-  // Baris 20-24: syarat dan ketentuan (huruf 10 pt)
-  rows.push({
-    height: 14.5,
-    cells: [{ span: 6, content: text(model.termsTitle, 10) }],
-  })
-  for (const term of model.termRows) {
+  // Baris 20-24: syarat dan ketentuan (huruf 10 pt) — bersifat opsional
+  const termRows = getTermRows(data, model)
+  if (termRows.length > 0) {
     rows.push({
       height: 14.5,
-      cells: [
-        { span: 1, content: text(term.no, 10) },
-        { span: 5, content: text(term.text, 10) },
-      ],
+      cells: [{ span: 6, content: text(model.termsTitle, 10) }],
     })
+    const termTextWidth = TABLE_WIDTH_PT - COLUMN_WIDTHS_PT[0] - 4
+    for (const term of termRows) {
+      const termLines = countLines(term.text, 10, termTextWidth)
+      rows.push({
+        height: 14.5 * Math.max(1, termLines),
+        cells: [
+          { span: 1, content: text(term.no, 10) },
+          { span: 5, content: text(term.text, 10) },
+        ],
+      })
+    }
   }
 
   // Baris 25-29: kalimat penutup dan nama perusahaan

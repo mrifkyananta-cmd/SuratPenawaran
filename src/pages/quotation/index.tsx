@@ -38,6 +38,15 @@ import {
 } from '@/utils/semanticTokens'
 import CreateNewSuratModal from '@/pages/surat/components/CreateNewSuratModal'
 import UploadTemplateModal, { type UploadedTemplateRecord } from '@/pages/surat/components/UploadTemplateModal'
+import AuditHistory from '@/components/common/auditHistory'
+import { useMasterData, type Direction } from '@/utils/documentApi'
+import {
+  DEFAULT_TERMS_TEXT,
+  calculateItemLine,
+  calculateTotals,
+  parseQuotationNotes,
+  serializeQuotationNotes,
+} from '@/pages/surat/suratPenawaran/quotationShared'
 import pdfMake from 'pdfmake/build/pdfmake'
 import * as pdfFonts from 'pdfmake/build/vfs_fonts'
 
@@ -67,6 +76,7 @@ type QuotationItem = {
 
 type QuotationRecord = {
   id: string
+  direction?: Direction
   recipient: string
   address: string
   city: string
@@ -90,6 +100,7 @@ type QuotationRecord = {
   title: string | null
   validUntil: string | null
   notes: string | null
+  info?: string | null
   followUpDate: string | null
   followUpStatus: FollowUpStatus
   followUpNotes: string | null
@@ -104,6 +115,8 @@ type QuotationRecord = {
 
 type QuotationDraft = Omit<QuotationRecord, 'createdAt' | 'updatedAt' | 'items' | 'attachments' | 'purchaseOrders'> & {
   items: QuotationItem[]
+  termsEnabled?: boolean
+  termsText?: string
 }
 
 export interface UnifiedDocumentRow {
@@ -183,6 +196,7 @@ function getDefaultItem(): QuotationItem {
 function createEmptyDraft(): QuotationDraft {
   return {
     id: '',
+    direction: 'OUT',
     recipient: '',
     address: '',
     city: '',
@@ -206,6 +220,7 @@ function createEmptyDraft(): QuotationDraft {
     title: '',
     validUntil: '',
     notes: '',
+    info: '',
     followUpDate: '',
     followUpStatus: 'Belum dijadwalkan',
     followUpNotes: '',
@@ -244,22 +259,22 @@ function getFollowUpClass(status: FollowUpStatus) {
 }
 
 function calculateLineTotal(item: QuotationItem) {
-  const base = item.quantity * item.unitPrice - (item.discount ?? 0)
-  const tax = base * ((item.taxRate ?? 0) / 100)
-  return base + tax
+  return calculateItemLine(item, true).total
 }
 
 function getSummaryTotals(items: QuotationItem[]) {
   return items.reduce((sum, item) => sum + calculateLineTotal(item), 0)
 }
 
-function getQuotationGrandTotal(record: Pick<QuotationRecord, 'items' | 'taxEnabled' | 'taxMode' | 'taxManualAmount'>) {
-  const itemsTotal = getSummaryTotals(record.items)
-  const hasItemTax = record.items.some((item) => (item.taxRate ?? 0) > 0)
-  if (!hasItemTax && record.taxEnabled && record.taxMode === 'manual' && (record.taxManualAmount ?? 0) > 0) {
-    return itemsTotal + Number(record.taxManualAmount)
-  }
-  return itemsTotal
+function getQuotationGrandTotal(
+  record: Pick<QuotationRecord, 'items' | 'taxEnabled' | 'taxMode' | 'taxManualAmount'> & { taxRate?: number },
+) {
+  return calculateTotals(record.items, {
+    taxEnabled: record.taxEnabled,
+    taxMode: record.taxMode === 'percent' ? 'percent' : 'manual',
+    taxRate: record.taxRate ?? 0,
+    taxManualAmount: record.taxManualAmount ?? 0,
+  }).grandTotal
 }
 
 function flattenForExport(rows: UnifiedDocumentRow[]) {
@@ -306,6 +321,7 @@ export default function QuotationPage() {
   const [isStatusEditorOpen, setIsStatusEditorOpen] = useState(false)
 
   // Preview Modal
+  const [downloadMenuKey, setDownloadMenuKey] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<UnifiedDocumentRow | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null)
@@ -317,6 +333,8 @@ export default function QuotationPage() {
   const [statusFilter, setStatusFilter] = useState('Semua')
   const [typeFilter, setTypeFilter] = useState('Semua')
   const [followUpFilter, setFollowUpFilter] = useState('Semua')
+  const [directionFilter, setDirectionFilter] = useState('')
+  const { parties, priceItems } = useMasterData()
   const [dateFilter, setDateFilter] = useState('all')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -499,6 +517,7 @@ export default function QuotationPage() {
         }
       }
       const matchesDateRange = (!dateFrom || item.date >= dateFrom) && (!dateTo || item.date <= dateTo)
+      const matchesDirection = !directionFilter || (q ? (q.direction || 'OUT') === directionFilter : false)
 
       return (
         matchesSearch &&
@@ -507,10 +526,11 @@ export default function QuotationPage() {
         matchesType &&
         matchesFollowUp &&
         matchesDate &&
-        matchesDateRange
+        matchesDateRange &&
+        matchesDirection
       )
     })
-  }, [unifiedRows, search, letterTypeFilter, statusFilter, typeFilter, followUpFilter, dateFilter, dateFrom, dateTo])
+  }, [unifiedRows, search, letterTypeFilter, statusFilter, typeFilter, followUpFilter, dateFilter, dateFrom, dateTo, directionFilter])
 
   const pageSize = 10
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize))
@@ -530,6 +550,7 @@ export default function QuotationPage() {
     statusFilter !== 'Semua',
     typeFilter !== 'Semua',
     followUpFilter !== 'Semua',
+    Boolean(directionFilter),
     dateFilter !== 'all',
     Boolean(dateFrom || dateTo),
   ].filter(Boolean).length
@@ -542,11 +563,16 @@ export default function QuotationPage() {
   }
 
   const openEditForm = (record: QuotationRecord) => {
+    const parsedNotes = parseQuotationNotes(record.notes)
     setDraft({
       ...record,
       id: record.id,
+      direction: record.direction === 'IN' ? 'IN' : 'OUT',
       title: record.title ?? '',
-      notes: record.notes ?? '',
+      notes: parsedNotes.internalNotes,
+      info: record.info ?? '',
+      termsEnabled: parsedNotes.termsEnabled,
+      termsText: parsedNotes.termsText,
       validUntil: record.validUntil ?? '',
       followUpDate: record.followUpDate ?? '',
       followUpNotes: record.followUpNotes ?? '',
@@ -568,14 +594,36 @@ export default function QuotationPage() {
       return
     }
 
+    for (let i = 0; i < draft.items.length; i += 1) {
+      const item = draft.items[i]
+      const qty = Number(item.quantity)
+      const price = Number(item.unitPrice)
+      const discount = Number(item.discount ?? 0)
+      const taxRate = Number(item.taxRate ?? 0)
+      if (!Number.isFinite(qty) || qty < 0 || !Number.isInteger(qty) || !Number.isFinite(price) || price < 0 || !Number.isFinite(discount) || discount < 0 || !Number.isFinite(taxRate) || taxRate < 0) {
+        await showWarning('Nilai tidak valid', `Angka pada item ke-${i + 1} tidak boleh negatif (minimal 0).`)
+        return
+      }
+      if (discount > qty * price) {
+        await showWarning('Diskon tidak valid', `Diskon pada item ke-${i + 1} tidak boleh melebihi nilai item.`)
+        return
+      }
+    }
+
     const payload = {
       ...draft,
+      info: draft.direction === 'IN' ? (draft.info ?? '').trim() || null : null,
+      notes: serializeQuotationNotes({
+        internalNotes: draft.notes,
+        termsEnabled: draft.termsEnabled,
+        termsText: draft.termsText,
+      }),
       items: draft.items.map((item) => ({
         ...item,
-        quantity: Number(item.quantity || 1),
-        unitPrice: Number(item.unitPrice || 0),
-        discount: Number(item.discount || 0),
-        taxRate: Number(item.taxRate || 0),
+        quantity: Math.max(0, Math.trunc(Number(item.quantity ?? 0))),
+        unitPrice: Math.max(0, Number(item.unitPrice ?? 0)),
+        discount: Math.max(0, Number(item.discount ?? 0)),
+        taxRate: Math.max(0, Number(item.taxRate ?? 0)),
       })),
     }
 
@@ -687,33 +735,38 @@ export default function QuotationPage() {
     return null
   }
 
-  const toQuotationExportData = (fullQuote: QuotationRecord) => ({
-    recipient: fullQuote.recipient || '',
-    address: fullQuote.address || '',
-    city: fullQuote.city || '',
-    date: fullQuote.date || '',
-    number: fullQuote.number || '',
-    validityDays: String(fullQuote.validityDays || '30'),
-    senderCompany: fullQuote.senderCompany || 'PT Sinergi Karunia Sejahtera',
-    introduction: fullQuote.introduction || '',
-    signer: fullQuote.signer || '',
-    position: fullQuote.position || '',
-    email: fullQuote.email || '',
-    phone: fullQuote.phone || '',
-    taxEnabled: fullQuote.taxEnabled !== false,
-    taxMode: (fullQuote.taxMode === 'percentage' ? 'percent' : 'manual') as 'percent' | 'manual',
-    taxRate: fullQuote.taxRate ?? 11,
-    taxManualAmount: fullQuote.taxManualAmount ?? 0,
-    signatureImage: fullQuote.signatureImage || undefined,
-    stampImage: fullQuote.stampImage || undefined,
-    items: (fullQuote.items || []).map((it) => ({
-      id: it.id,
-      description: it.description || '',
-      quantity: Number(it.quantity || 1),
-      unit: it.unit || 'pcs',
-      unitPrice: Number(it.unitPrice || 0),
-    })),
-  })
+  const toQuotationExportData = (fullQuote: QuotationRecord) => {
+    const parsedNotes = parseQuotationNotes(fullQuote.notes)
+    return {
+      recipient: fullQuote.recipient || '',
+      address: fullQuote.address || '',
+      city: fullQuote.city || '',
+      date: fullQuote.date || '',
+      number: fullQuote.number || '',
+      validityDays: String(fullQuote.validityDays || '30'),
+      senderCompany: fullQuote.senderCompany || 'PT Sinergi Karunia Sejahtera',
+      introduction: fullQuote.introduction || '',
+      signer: fullQuote.signer || '',
+      position: fullQuote.position || '',
+      email: fullQuote.email || '',
+      phone: fullQuote.phone || '',
+      taxEnabled: fullQuote.taxEnabled !== false,
+      taxMode: (['percentage', 'percent'].includes(fullQuote.taxMode) ? 'percent' : 'manual') as 'percent' | 'manual',
+      taxRate: fullQuote.taxRate ?? 11,
+      taxManualAmount: fullQuote.taxManualAmount ?? 0,
+      signatureImage: fullQuote.signatureImage || undefined,
+      stampImage: fullQuote.stampImage || undefined,
+      termsEnabled: parsedNotes.termsEnabled,
+      termsText: parsedNotes.termsText,
+      items: (fullQuote.items || []).map((it) => ({
+        id: it.id,
+        description: it.description || '',
+        quantity: Number(it.quantity || 1),
+        unit: it.unit || 'pcs',
+        unitPrice: Math.max(0, Number(it.quantity || 1) * Number(it.unitPrice || 0) - Number(it.discount || 0)) / Number(it.quantity || 1),
+      })),
+    }
+  }
 
   const handleOpenPreview = async (doc: UnifiedDocumentRow) => {
     setPreviewDoc(doc)
@@ -768,6 +821,33 @@ export default function QuotationPage() {
         if (!fullDoc?.payload) throw new Error('Data surat tidak ditemukan.')
 
         const docDef = await generateLetterPdfDef(fullDoc.type, fullDoc.payload)
+        if (format === 'xlsx') {
+          const XLSX = await import('xlsx')
+          const rows: Array<Array<string | number>> = [['Field', 'Nilai']]
+          const label = (key: string) =>
+            key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase())
+          const flatten = (value: unknown, prefix: string) => {
+            if (value === null || value === undefined || value === '') return
+            if (Array.isArray(value)) {
+              value.forEach((entry, idx) => flatten(entry, `${prefix} ${idx + 1}`.trim()))
+            } else if (typeof value === 'object') {
+              Object.entries(value as Record<string, unknown>).forEach(([k, v]) =>
+                flatten(v, prefix ? `${prefix} - ${label(k)}` : label(k)),
+              )
+            } else {
+              rows.push([prefix, typeof value === 'number' ? value : String(value)])
+            }
+          }
+          flatten(fullDoc.payload, '')
+          const ws = XLSX.utils.aoa_to_sheet(rows)
+          ws['!cols'] = [{ wch: 40 }, { wch: 80 }]
+          const wb = XLSX.utils.book_new()
+          XLSX.utils.book_append_sheet(wb, ws, 'Surat')
+          XLSX.writeFile(wb, `${doc.number || 'surat'}.xlsx`)
+          closeNotification()
+          await showSuccess('Dokumen berhasil diunduh')
+          return
+        }
         if (docDef) {
           pdfMake.createPdf(docDef).download(`${doc.number || 'surat'}.pdf`)
           closeNotification()
@@ -946,11 +1026,13 @@ export default function QuotationPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          direction: 'IN',
           poNumber,
           date: todayInputValue(),
           receivedAt: todayInputValue(),
           recipient,
           quotationId: selected?.id || null,
+          amount: selected ? String(getQuotationGrandTotal(selected)) : undefined,
           notes: 'PO masuk cepat dari halaman Quotation.',
         }),
       })
@@ -1063,9 +1145,19 @@ export default function QuotationPage() {
       nextItems[index] = {
         ...item,
         [field]:
-          field === 'quantity' || field === 'unitPrice' || field === 'discount' || field === 'taxRate'
-            ? Number(value || 0)
-            : value,
+          field === 'quantity'
+            ? Math.max(0, Math.trunc(Number(value || 0)))
+            : field === 'unitPrice' || field === 'discount' || field === 'taxRate'
+              ? Math.max(0, Number(value || 0))
+              : value,
+      }
+      if (field === 'description') {
+        const known = priceItems.find((price) => price.description === value)
+        if (known) {
+          nextItems[index].unit = known.unit
+          nextItems[index].unitPrice = Number(known.unitPrice)
+          nextItems[index].taxRate = Number(known.taxRate)
+        }
       }
       nextItems[index].subtotal = calculateLineTotal(nextItems[index])
       return { ...current, items: nextItems }
@@ -1105,6 +1197,13 @@ export default function QuotationPage() {
           >
             <Plus size={18} className="text-white" />
             Create New
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/quotation/surat-penawaran?mode=new&direction=IN')}
+            className="inline-flex min-h-[4rem] items-center justify-center gap-8 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.4rem] font-medium text-[#000000] transition-colors hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0000FF]"
+          >
+            Buat Quotation In
           </button>
           <button
             type="button"
@@ -1172,6 +1271,20 @@ export default function QuotationPage() {
             </select>
 
             {/* Filter Status */}
+            <select
+              aria-label="Filter arah quotation"
+              value={directionFilter}
+              onChange={(e) => {
+                setDirectionFilter(e.target.value)
+                setPage(1)
+              }}
+              className="min-h-[4.2rem] rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] leading-[1.4] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+            >
+              <option value="">Quotation In &amp; Out</option>
+              <option value="OUT">Quotation Out</option>
+              <option value="IN">Quotation In</option>
+            </select>
+
             <select
               aria-label="Filter status"
               value={statusFilter}
@@ -1361,6 +1474,7 @@ export default function QuotationPage() {
                   setStatusFilter('Semua')
                   setTypeFilter('Semua')
                   setFollowUpFilter('Semua')
+                  setDirectionFilter('')
                   setDateFilter('all')
                   setDateFrom('')
                   setDateTo('')
@@ -1451,7 +1565,7 @@ export default function QuotationPage() {
                             {row.template?.name
                               ? `Template: ${row.template.name}`
                               : q?.type
-                                ? `${q.type} · Bawaan`
+                                ? `${q.direction === 'IN' ? 'Quotation In' : 'Quotation Out'} · ${q.type}`
                                 : 'Template Bawaan'}
                           </span>
                         </div>
@@ -1507,17 +1621,33 @@ export default function QuotationPage() {
 
                       <td className="px-16 py-14">
                         <div className="flex flex-wrap items-center gap-6">
-                          {/* Pratinjau Dokumen */}
-                          <button
-                            type="button"
-                            aria-label={`Pratinjau ${row.number}`}
-                            title="Pratinjau Dokumen"
-                            onClick={() => void handleOpenPreview(row)}
-                            className={ACTION_BUTTON_CLASSES.preview}
-                          >
-                            <Eye aria-hidden="true" className="shrink-0" size={13} />
-                            <span>Preview</span>
-                          </button>
+                          {row.source === 'quotation' && row.quotationRecord?.direction === 'IN' ? (
+                            <button
+                              type="button"
+                              aria-label={`Detail ${row.number}`}
+                              title="Lihat Detail & Lampiran Quotation In"
+                              onClick={() => {
+                                if (!row.quotationRecord) return
+                                setSelected(row.quotationRecord)
+                                setIsDetailOpen(true)
+                              }}
+                              className={ACTION_BUTTON_CLASSES.preview}
+                            >
+                              <Eye aria-hidden="true" className="shrink-0" size={13} />
+                              <span>Detail{row.quotationRecord.attachments?.length ? ` (${row.quotationRecord.attachments.length})` : ''}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Pratinjau ${row.number}`}
+                              title="Pratinjau Dokumen"
+                              onClick={() => void handleOpenPreview(row)}
+                              className={ACTION_BUTTON_CLASSES.preview}
+                            >
+                              <Eye aria-hidden="true" className="shrink-0" size={13} />
+                              <span>Preview</span>
+                            </button>
+                          )}
 
                           {/* Buka & Edit di Formulir Surat */}
                           <button
@@ -1531,20 +1661,80 @@ export default function QuotationPage() {
                             <span>Edit</span>
                           </button>
 
-                          {/* Unduh PDF */}
-                          <button
-                            type="button"
-                            aria-label={`Unduh ${row.number}`}
-                            title="Unduh Dokumen (PDF)"
-                            onClick={() => void handleDownloadDocument(row, 'pdf')}
-                            className={ACTION_BUTTON_CLASSES.download}
-                          >
-                            <Download aria-hidden="true" className="shrink-0" size={13} />
-                            <span>Unduh</span>
-                          </button>
+                          {/* Unduh (hanya untuk dokumen OUT / surat resmi) */}
+                          {!(row.source === 'quotation' && row.quotationRecord?.direction === 'IN') && (
+                          <div className="relative inline-block">
+                            <button
+                              type="button"
+                              aria-label={`Unduh ${row.number}`}
+                              aria-haspopup="menu"
+                              aria-expanded={downloadMenuKey === `${row.source}-${row.id}`}
+                              title="Unduh Dokumen (PDF / Excel)"
+                              onClick={() =>
+                                setDownloadMenuKey((prev) =>
+                                  prev === `${row.source}-${row.id}` ? null : `${row.source}-${row.id}`,
+                                )
+                              }
+                              className="inline-flex items-center justify-center gap-5 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] px-10 py-6 text-[1.25rem] font-medium text-[#000000] hover:bg-[#E2E8F0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#000000]"
+                            >
+                              <Download aria-hidden="true" className="shrink-0" size={13} />
+                              <span>Unduh</span>
+                            </button>
+                            {downloadMenuKey === `${row.source}-${row.id}` && (
+                              <>
+                                <div
+                                  className="fixed inset-0 z-40"
+                                  onClick={() => setDownloadMenuKey(null)}
+                                />
+                                <div
+                                  role="menu"
+                                  className="absolute right-0 z-50 mt-4 flex min-w-[12rem] flex-col gap-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-6 shadow-md"
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setDownloadMenuKey(null)
+                                      void handleDownloadDocument(row, 'pdf')
+                                    }}
+                                    className="rounded-md border border-[#E2E8F0] bg-[#F1F5F9] px-10 py-6 text-left text-[1.25rem] font-medium text-[#000000] hover:bg-[#E2E8F0]"
+                                  >
+                                    Unduh PDF
+                                  </button>
+                                  {row.source === 'quotation' && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setDownloadMenuKey(null)
+                                        void handleDownloadDocument(row, 'docx')
+                                      }}
+                                      className="rounded-md border border-[#E2E8F0] bg-[#F1F5F9] px-10 py-6 text-left text-[1.25rem] font-medium text-[#000000] hover:bg-[#E2E8F0]"
+                                    >
+                                      Unduh Word
+                                    </button>
+                                  )}
+                                  {(
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setDownloadMenuKey(null)
+                                        void handleDownloadDocument(row, 'xlsx')
+                                      }}
+                                      className="rounded-md border border-[#E2E8F0] bg-[#F1F5F9] px-10 py-6 text-left text-[1.25rem] font-medium text-[#000000] hover:bg-[#E2E8F0]"
+                                    >
+                                      Unduh Excel
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                          )}
 
-                          {/* Detail Quotation (Status, Follow Up, Lampiran) */}
-                          {q && (
+                          {/* Detail Quotation (Status, Follow Up, Lampiran) - hanya untuk OUT karena IN sudah punya tombol Detail di atas */}
+                          {q && q.direction !== 'IN' && (
                             <button
                               type="button"
                               aria-label={`Lihat detail ${row.number}`}
@@ -1620,6 +1810,7 @@ export default function QuotationPage() {
         uploadedTemplates={uploadedTemplates}
         initialCategory={templateModalCategory}
         initialSelectedId={templateModalSelectedId}
+        initialDirection={searchParams.get('direction') === 'IN' ? 'IN' : 'OUT'}
         onOpenUploadModal={() => {
           setIsTemplateModalOpen(false)
           setIsUploadModalOpen(true)
@@ -1817,18 +2008,32 @@ export default function QuotationPage() {
                       className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                     />
                   </label>
-                  <label className="block">
-                    <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Type</span>
-                    <select
-                      value={draft.type}
-                      onChange={(e) => setDraft((current) => ({ ...current, type: e.target.value as QuotationType }))}
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
-                    >
-                      {typeOptions.map((type) => (
-                        <option key={type}>{type}</option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="grid gap-12 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Jenis Quotation</span>
+                      <select
+                        aria-label="Jenis Quotation"
+                        value={draft.direction || 'OUT'}
+                        onChange={(e) => setDraft((current) => ({ ...current, direction: e.target.value as Direction }))}
+                        className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                      >
+                        <option value="OUT">Quotation Out (kepada pelanggan)</option>
+                        <option value="IN">Quotation In (dari pemasok)</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Type</span>
+                      <select
+                        value={draft.type}
+                        onChange={(e) => setDraft((current) => ({ ...current, type: e.target.value as QuotationType }))}
+                        className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                      >
+                        {typeOptions.map((type) => (
+                          <option key={type}>{type}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                   <div className="grid gap-12 sm:grid-cols-2">
                     <label className="block">
                       <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Tanggal</span>
@@ -1875,15 +2080,25 @@ export default function QuotationPage() {
               </section>
 
               <section className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-16">
-                <h3 className="mb-14 text-[1.7rem] font-semibold text-[#000000]">Informasi Penerima</h3>
+                <h3 className="mb-14 text-[1.7rem] font-semibold text-[#000000]">
+                  {draft.direction === 'IN' ? 'Informasi Vendor / Pengirim' : 'Informasi Penerima'}
+                </h3>
                 <div className="space-y-12">
                   <label className="block">
-                    <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Nama Penerima / Customer</span>
+                    <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">
+                      {draft.direction === 'IN' ? 'Nama Vendor / Pengirim' : 'Nama Penerima / Customer'}
+                    </span>
                     <input
+                      list="quotation-edit-party-options"
                       value={draft.recipient}
                       onChange={(e) => setDraft((current) => ({ ...current, recipient: e.target.value }))}
                       className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                     />
+                    <datalist id="quotation-edit-party-options">
+                      {parties
+                        .filter((party) => party.type === (draft.direction === 'IN' ? 'SUPPLIER' : 'CUSTOMER'))
+                        .map((party) => <option key={party.id} value={party.name} />)}
+                    </datalist>
                   </label>
                   <div className="grid gap-12 sm:grid-cols-2">
                     <label className="block">
@@ -1980,18 +2195,22 @@ export default function QuotationPage() {
               </section>
 
               <section className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-16">
-                <h3 className="mb-14 text-[1.7rem] font-semibold text-[#000000]">Pengirim & Penandatangan Surat</h3>
+                <h3 className="mb-14 text-[1.7rem] font-semibold text-[#000000]">
+                  {draft.direction === 'IN' ? 'Keterangan & Masa Berlaku' : 'Pengirim & Penandatangan Surat'}
+                </h3>
                 <div className="space-y-12">
                   <div className="grid gap-12 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Perusahaan Pengirim</span>
-                      <input
-                        aria-label="Perusahaan Pengirim"
-                        value={draft.senderCompany}
-                        onChange={(e) => setDraft((current) => ({ ...current, senderCompany: e.target.value }))}
-                        className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
-                      />
-                    </label>
+                    {draft.direction !== 'IN' && (
+                      <label className="block">
+                        <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Perusahaan Pengirim</span>
+                        <input
+                          aria-label="Perusahaan Pengirim"
+                          value={draft.senderCompany}
+                          onChange={(e) => setDraft((current) => ({ ...current, senderCompany: e.target.value }))}
+                          className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                        />
+                      </label>
+                    )}
                     <label className="block">
                       <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Masa Berlaku (Hari)</span>
                       <input
@@ -2002,39 +2221,105 @@ export default function QuotationPage() {
                       />
                     </label>
                   </div>
-                  <div className="grid gap-12 sm:grid-cols-2">
+                  {draft.direction !== 'IN' && (
+                    <>
+                      <div className="grid gap-12 sm:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Nama Penandatangan</span>
+                          <input
+                            aria-label="Nama Penandatangan"
+                            value={draft.signer}
+                            onChange={(e) => setDraft((current) => ({ ...current, signer: e.target.value }))}
+                            placeholder="Contoh: Budi Santoso"
+                            className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Jabatan Penandatangan</span>
+                          <input
+                            aria-label="Jabatan Penandatangan"
+                            value={draft.position}
+                            onChange={(e) => setDraft((current) => ({ ...current, position: e.target.value }))}
+                            placeholder="Contoh: Direktur Utama"
+                            className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                      <label className="block">
+                        <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Kalimat Pembuka Surat Penawaran</span>
+                        <textarea
+                          aria-label="Kalimat Pembuka Surat Penawaran"
+                          value={draft.introduction}
+                          onChange={(e) => setDraft((current) => ({ ...current, introduction: e.target.value }))}
+                          placeholder="Opsional — kalimat pengantar surat penawaran"
+                          rows={2}
+                          className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
+                        />
+                      </label>
+                    </>
+                  )}
+                  {draft.direction === 'IN' && (
                     <label className="block">
-                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Nama Penandatangan</span>
-                      <input
-                        aria-label="Nama Penandatangan"
-                        value={draft.signer}
-                        onChange={(e) => setDraft((current) => ({ ...current, signer: e.target.value }))}
-                        placeholder="Contoh: Budi Santoso"
+                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Info</span>
+                      <textarea
+                        aria-label="Info Quotation In"
+                        value={draft.info ?? ''}
+                        onChange={(e) => setDraft({ ...draft, info: e.target.value })}
+                        placeholder="Keterangan tambahan terkait penawaran yang diterima dari vendor"
+                        rows={2}
                         className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
                     </label>
-                    <label className="block">
-                      <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Jabatan Penandatangan</span>
-                      <input
-                        aria-label="Jabatan Penandatangan"
-                        value={draft.position}
-                        onChange={(e) => setDraft((current) => ({ ...current, position: e.target.value }))}
-                        placeholder="Contoh: Direktur Utama"
+                  )}
+                  {draft.direction !== 'IN' && (
+                    <div className="block">
+                      <div className="mb-6 flex flex-wrap items-center justify-between gap-8">
+                        <span className="text-[1.35rem] font-medium text-[#000000]">Term and Condition / Persyaratan (Opsional)</span>
+                        <div className="flex items-center gap-6">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((current) => ({
+                                ...current,
+                                termsEnabled: true,
+                                termsText: DEFAULT_TERMS_TEXT,
+                              }))
+                            }
+                            className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-8 py-4 text-[1.2rem] font-medium text-[#000000] hover:bg-[#F1F5F9]"
+                          >
+                            Isi Bawaan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((current) => ({
+                                ...current,
+                                termsEnabled: false,
+                                termsText: '',
+                              }))
+                            }
+                            className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-8 py-4 text-[1.2rem] font-medium text-[#000000] hover:bg-[#F1F5F9]"
+                          >
+                            Kosongkan
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        aria-label="Term and Condition Surat Penawaran"
+                        value={draft.termsEnabled === false ? '' : (draft.termsText ?? '')}
+                        onChange={(e) =>
+                          setDraft((current) => ({
+                            ...current,
+                            termsEnabled: e.target.value.trim().length > 0,
+                            termsText: e.target.value,
+                          }))
+                        }
+                        placeholder="Opsional — tulis syarat & ketentuan (satu poin per baris) atau kosongkan"
+                        rows={3}
                         className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
-                    </label>
-                  </div>
-                  <label className="block">
-                    <span className="mb-6 block text-[1.35rem] font-medium text-[#000000]">Kalimat Pembuka Surat Penawaran</span>
-                    <textarea
-                      aria-label="Kalimat Pembuka Surat Penawaran"
-                      value={draft.introduction}
-                      onChange={(e) => setDraft((current) => ({ ...current, introduction: e.target.value }))}
-                      placeholder="Opsional — kalimat pengantar surat penawaran"
-                      rows={2}
-                      className="w-full rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-12 py-10 text-[1.4rem] text-[#000000] focus:border-[#0000FF] focus:outline-none"
-                    />
-                  </label>
+                    </div>
+                  )}
                 </div>
               </section>
             </div>
@@ -2061,6 +2346,7 @@ export default function QuotationPage() {
                     <label className="min-w-0 laptop:col-span-2 desktop:col-span-2">
                       <span className="mb-6 block text-[1.3rem] font-medium leading-[1.4] text-[#000000]">Barang / Jasa</span>
                       <input
+                        list="quotation-price-options"
                         placeholder="Nama barang/jasa"
                         value={item.description}
                         onChange={(e) => updateDraftItem(index, 'description', e.target.value)}
@@ -2072,8 +2358,11 @@ export default function QuotationPage() {
                       <input
                         aria-label={`Jumlah item ${index + 1}`}
                         type="number"
-                        min={1}
+                        min={0}
+                        step={1}
+                        inputMode="numeric"
                         value={item.quantity}
+                        onKeyDown={(e) => { if (['-', '+', '.', ',', 'e', 'E'].includes(e.key)) e.preventDefault() }}
                         onChange={(e) => updateDraftItem(index, 'quantity', e.target.value)}
                         className="min-h-[4rem] w-full rounded-xl border border-[#E2E8F0] px-12 py-8 text-[1.35rem] leading-[1.4] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
@@ -2094,6 +2383,7 @@ export default function QuotationPage() {
                         type="number"
                         min={0}
                         value={item.unitPrice}
+                        onKeyDown={(e) => { if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault() }}
                         onChange={(e) => updateDraftItem(index, 'unitPrice', e.target.value)}
                         className="min-h-[4rem] w-full rounded-xl border border-[#E2E8F0] px-12 py-8 text-[1.35rem] leading-[1.4] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
@@ -2105,6 +2395,7 @@ export default function QuotationPage() {
                         type="number"
                         min={0}
                         value={item.discount ?? 0}
+                        onKeyDown={(e) => { if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault() }}
                         onChange={(e) => updateDraftItem(index, 'discount', e.target.value)}
                         className="min-h-[4rem] w-full rounded-xl border border-[#E2E8F0] px-12 py-8 text-[1.35rem] leading-[1.4] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
@@ -2117,6 +2408,7 @@ export default function QuotationPage() {
                         min={0}
                         step="0.5"
                         value={item.taxRate ?? 0}
+                        onKeyDown={(e) => { if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault() }}
                         onChange={(e) => updateDraftItem(index, 'taxRate', e.target.value)}
                         className="min-h-[4rem] w-full rounded-xl border border-[#E2E8F0] px-12 py-8 text-[1.35rem] leading-[1.4] text-[#000000] focus:border-[#0000FF] focus:outline-none"
                       />
@@ -2140,6 +2432,7 @@ export default function QuotationPage() {
                     </div>
                   </div>
                 ))}
+                <datalist id="quotation-price-options">{priceItems.map((price) => <option key={price.id} value={price.description} />)}</datalist>
               </div>
             </section>
 
@@ -2233,7 +2526,7 @@ export default function QuotationPage() {
                   <div className="mt-16 grid gap-12 sm:grid-cols-2">
                     <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-12">
                       <p className="text-[1.3rem] text-[#000000]">Jenis Penawaran</p>
-                      <p className="mt-4 font-medium text-[#000000]">{selected.type}</p>
+                      <p className="mt-4 font-medium text-[#000000]">{selected.direction === 'IN' ? 'Quotation In' : 'Quotation Out'} · {selected.type}</p>
                     </div>
                     <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-12">
                       <p className="text-[1.3rem] text-[#000000]">Tanggal Quotation</p>
@@ -2254,7 +2547,9 @@ export default function QuotationPage() {
                   </div>
                 </section>
                 <section className="rounded-2xl border border-[#E2E8F0] p-16">
-                  <h2 className="mb-12 text-[1.8rem] font-semibold text-[#000000]">Penerima / Customer</h2>
+                  <h2 className="mb-12 text-[1.8rem] font-semibold text-[#000000]">
+                    {selected.direction === 'IN' ? 'Vendor / Pengirim' : 'Penerima / Customer'}
+                  </h2>
                   <div className="space-y-8 text-[1.5rem] text-[#000000]">
                     <p className="font-semibold text-[#000000]">{selected.recipient || 'Nama belum diisi'}</p>
                     <p>{[selected.address, selected.city].filter(Boolean).join(', ') || 'Alamat belum diisi'}</p>
@@ -2285,17 +2580,43 @@ export default function QuotationPage() {
                   </div>
                 </section>
                 <section className="rounded-2xl border border-[#E2E8F0] p-16">
-                  <h2 className="mb-8 text-[1.8rem] font-semibold text-[#000000]">Pengirim & Deskripsi</h2>
-                  <p className="text-[1.4rem] text-[#000000]">
-                    <span className="font-semibold text-[#000000]">{selected.senderCompany || 'PT Luma'}</span>
-                    {selected.signer
-                      ? ` · Penandatangan: ${selected.signer}${selected.position ? ` (${selected.position})` : ''}`
-                      : ''}
-                  </p>
+                  <h2 className="mb-8 text-[1.8rem] font-semibold text-[#000000]">
+                    {selected.direction === 'IN' ? 'Deskripsi & Catatan' : 'Pengirim & Deskripsi'}
+                  </h2>
+                  {selected.direction !== 'IN' && (
+                    <p className="text-[1.4rem] text-[#000000]">
+                      <span className="font-semibold text-[#000000]">{selected.senderCompany || 'PT Luma'}</span>
+                      {selected.signer
+                        ? ` · Penandatangan: ${selected.signer}${selected.position ? ` (${selected.position})` : ''}`
+                        : ''}
+                    </p>
+                  )}
                   <p className="mt-8 text-[#000000]">{selected.title || selected.introduction || 'Belum ada deskripsi penawaran.'}</p>
+                  {selected.direction !== 'IN' && (
+                    <div className="mt-12 border-t border-[#E2E8F0] pt-12 text-[1.45rem] text-[#000000]">
+                      <span className="font-medium text-[#000000]">Term and Condition / Persyaratan:</span>{' '}
+                      {(() => {
+                        const parsed = parseQuotationNotes(selected.notes)
+                        if (!parsed.termsEnabled || !parsed.termsText.trim()) {
+                          return <span className="italic text-[#000000]">Dikosongkan (tidak ditampilkan pada surat)</span>
+                        }
+                        return (
+                          <div className="mt-4 whitespace-pre-line text-[1.35rem] text-[#000000]">
+                            {parsed.termsText}
+                          </div>
+                        )
+                      })()}
+                    </div>
+                  )}
+                  {selected.direction === 'IN' && (
+                    <p className="mt-12 border-t border-[#E2E8F0] pt-12 text-[1.5rem] text-[#000000]">
+                      <span className="font-medium text-[#000000]">Info:</span>{' '}
+                      {selected.info || 'Belum ada info tambahan.'}
+                    </p>
+                  )}
                   <p className="mt-12 border-t border-[#E2E8F0] pt-12 text-[1.5rem] text-[#000000]">
                     <span className="font-medium text-[#000000]">Catatan internal:</span>{' '}
-                    {selected.notes || 'Tidak ada catatan internal.'}
+                    {parseQuotationNotes(selected.notes).internalNotes || 'Tidak ada catatan internal.'}
                   </p>
                 </section>
               </div>
@@ -2399,6 +2720,15 @@ export default function QuotationPage() {
                 <p className="rounded-xl bg-[#F8FAFC] px-12 py-16 text-[1.5rem] text-[#000000]">Belum ada lampiran.</p>
               )}
             </section>
+
+            <AuditHistory
+              entityId={selected.id}
+              refreshKey={`${selected.updatedAt}-${selected.status}`}
+              onRestored={() => {
+                void billingRequest<QuotationRecord>(`/quotations/${selected.id}`).then(setSelected).catch(() => {})
+                void loadRows(false)
+              }}
+            />
 
             <div className="mt-24 flex flex-wrap justify-end gap-12">
               <button

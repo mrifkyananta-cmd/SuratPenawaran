@@ -1,17 +1,18 @@
+import { uat } from './uat-credentials'
 import { test, expect } from '@playwright/test'
 import path from 'node:path'
 
-const ARTIFACT_DIR = 'C:/Users/User/.gemini/antigravity-cli/brain/8601560e-d67e-4ce0-a2e1-895f1754d475'
+const ARTIFACT_DIR = 'test-results/audit-artifacts'
 
 async function loginAdmin(page: any) {
   await page.goto('/')
-  const loginHeading = page.getByRole('heading', { name: 'Masuk ke Luma' })
+  const loginHeading = page.getByRole('heading', { name: 'Masuk ke SKS' })
   await expect(loginHeading).toBeVisible({ timeout: 15000 })
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('AdminLuma#2026')
-  await page.getByRole('button', { name: 'Masuk' }).click()
+  await page.getByLabel('Username').fill(uat.adminUsername)
+  await page.getByLabel('Password').fill(uat.adminPassword)
+  await page.getByRole('form', { name: 'Formulir login' }).getByRole('button', { name: 'Masuk' }).click()
   await expect(page.getByRole('dialog')).toContainText('Berhasil masuk', { timeout: 10000 })
-  await page.getByRole('button', { name: 'Mengerti' }).click()
+  await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 10000 })
 }
 
@@ -37,11 +38,11 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
 
     // Buka menu Surat
     await page.goto('/surat')
-    await expect(page.getByRole('heading', { name: 'Daftar Surat' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Quotation', exact: true })).toBeVisible()
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-01-surat-homepage.png'), fullPage: true })
 
     // [Uji 1 & 2] Klik "+ Buat Surat Baru" dan pastikan katalog template tampil
-    const createBtn = page.locator('#btn-create-new-surat')
+    const createBtn = page.locator('#btn-create-new-quotation')
     await expect(createBtn).toBeVisible()
     await createBtn.click()
 
@@ -58,8 +59,8 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await expect(modal).not.toBeVisible()
 
     // [Uji 3] Pilih template Surat Permintaan Barang & uji validasi input kosong
-    const spbCard = page.locator('.group', { hasText: 'Surat Permintaan Barang' })
-    await spbCard.getByRole('button', { name: 'Gunakan Template' }).click()
+    await createBtn.click()
+    await page.locator('#btn-use-template-tpl-surat-permintaan-barang').click()
     await expect(page).toHaveURL(/.*surat-permintaan-barang/)
     await expect(page.getByRole('heading', { name: 'Surat Permintaan Barang' })).toBeVisible()
 
@@ -67,7 +68,7 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.locator('#btn-save-draft').click()
     await expect(page.getByRole('dialog')).toContainText('Data belum lengkap')
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-03-validation-empty-field.png') })
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // [Uji 4] Isi formulir lengkap dan verifikasi pratinjau surat
     await page.locator('input[name="nomor_surat"]').fill(spbDraftNum)
@@ -86,7 +87,7 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.locator('#btn-save-draft').click()
     await expect(page.getByRole('dialog')).toContainText('Draft tersimpan')
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-05-draft-saved-alert.png') })
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // [Uji 6] Refresh halaman dan pastikan data surat tetap tersedia
     await page.reload()
@@ -100,19 +101,19 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.locator('input[name="nomor_surat"]').fill(spbEditNum)
     await page.locator('input[name="item_nama_0"]').fill('Laptop Developer 64GB RAM (Upgraded)')
     await page.locator('#btn-save-document').click()
-    await expect(page.getByRole('dialog')).toContainText('Surat berhasil disimpan')
+    await expect(page.getByRole('dialog')).toContainText(/tersimpan|berhasil disimpan/i)
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-08-edited-and-saved.png') })
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // [Uji 9] Buat surat kedua dari template yang sama & pastikan tidak menimpa surat pertama
-    await page.getByRole('button', { name: 'Buat Baru' }).first().click()
+    await page.goto('/quotation/surat-permintaan-barang?mode=new')
     await expect(page.locator('input[name="nomor_surat"]')).toHaveValue('')
     await page.locator('input[name="nomor_surat"]').fill(spbSecondNum)
     await page.locator('input[name="tujuan_nama"]').fill('Departemen SDM & Umum')
     await page.locator('input[name="item_nama_0"]').fill('Kursi Ergonomis Kantor')
     await page.locator('#btn-save-document').click()
-    await expect(page.getByRole('dialog')).toContainText('Surat berhasil disimpan')
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await expect(page.getByRole('dialog')).toContainText(/tersimpan|berhasil disimpan/i)
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // Kembali ke Daftar Surat di /surat -> verifikasi kedua surat ada dan terpisah
     await page.goto('/surat')
@@ -121,7 +122,7 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-09-two-letters-distinct.png'), fullPage: true })
 
     // [Uji 7] Buka kembali surat dari tombol Edit di tabel daftar surat
-    const editBtn = page.locator('tr', { hasText: spbEditNum }).getByTitle('Buka & Edit Surat')
+    const editBtn = page.locator('tr', { hasText: spbEditNum }).getByRole('button', { name: /^Edit / })
     await editBtn.click()
     await expect(page).toHaveURL(/.*surat-permintaan-barang\?id=/)
     await expect(page.locator('input[name="nomor_surat"]')).toHaveValue(spbEditNum)
@@ -131,41 +132,41 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.goto('/surat/surat-penawaran?mode=new')
     await expect(page.getByRole('heading', { name: 'Surat Penawaran' })).toBeVisible()
     await page.locator('input[name="recipient"]').or(page.getByLabel('Nama atau perusahaan tujuan *')).fill('PT Ekspor Multi Format')
-    await page.locator('input[name="number"]').or(page.getByLabel('Nomor penawaran *')).fill(quoteNum)
+    await page.locator('input[name="number"]').or(page.getByLabel(/Nomor penawaran/)).fill(quoteNum)
     await page.locator('textarea[placeholder="Nama produk / jasa beserta keterangannya"]').first().fill('Paket Cloud Subscription 1 Tahun')
     await page.locator('input[type="number"][min="0"]').first().fill('24000000')
 
     // Simpan surat penawaran
     await page.locator('#btn-save-document').click()
     await expect(page.getByRole('dialog')).toContainText('Surat Penawaran tersimpan')
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // Verifikasi tombol unduh multi-format (Excel, PDF, Word)
-    const downloadPromisePdf = page.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+    const downloadPromisePdf = page.waitForEvent('download', { timeout: 15000 })
     await page.getByRole('button', { name: /Unduh PDF/ }).click()
     const downloadedPdf = await downloadPromisePdf
     if (downloadedPdf) {
       expect(downloadedPdf.suggestedFilename()).toContain('.pdf')
     }
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
     await expect(page.getByRole('dialog')).not.toBeVisible()
 
-    const downloadPromiseXlsx = page.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+    const downloadPromiseXlsx = page.waitForEvent('download', { timeout: 15000 })
     await page.getByRole('button', { name: /Unduh Excel/ }).click()
     const downloadedXlsx = await downloadPromiseXlsx
     if (downloadedXlsx) {
       expect(downloadedXlsx.suggestedFilename()).toContain('.xlsx')
     }
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
     await expect(page.getByRole('dialog')).not.toBeVisible()
 
-    const downloadPromiseDocx = page.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+    const downloadPromiseDocx = page.waitForEvent('download', { timeout: 15000 })
     await page.getByRole('button', { name: /Unduh Word/ }).click()
     const downloadedDocx = await downloadPromiseDocx
     if (downloadedDocx) {
       expect(downloadedDocx.suggestedFilename()).toContain('.docx')
     }
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
     await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-10-export-buttons-test.png'), fullPage: true })
 
@@ -178,7 +179,7 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.locator('input[name="item_harga_0"]').fill('8500000')
     await page.locator('#btn-save-document').click()
     await expect(page.getByRole('dialog')).toContainText('Surat Pesanan tersimpan')
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // [Uji Template 4] Surat Perjanjian Jual Beli
     await page.goto('/surat/surat-perjanjian-jual-beli?mode=new')
@@ -189,17 +190,17 @@ test.describe('Fitur Create New Surat dengan Template & Alur Lengkap', () => {
     await page.locator('textarea[name="pasal1_objek"]').fill('Unit Kendaraan Operasional')
     await page.locator('#btn-save-document').click()
     await expect(page.getByRole('dialog')).toContainText('Surat Perjanjian tersimpan')
-    await page.getByRole('button', { name: 'Mengerti' }).click()
+    await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
 
     // [Uji 13] Tampilan Responsif Mobile
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/surat')
-    await expect(page.getByRole('heading', { name: 'Daftar Surat' })).toBeVisible()
-    await expect(page.locator('#btn-create-new-surat')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Quotation', exact: true })).toBeVisible()
+    await expect(page.locator('#btn-create-new-quotation')).toBeVisible()
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-13-mobile-layout-surat.png'), fullPage: true })
 
     // Uji klik Create New di Mobile
-    await page.locator('#btn-create-new-surat').click()
+    await page.locator('#btn-create-new-quotation').click()
     await expect(page.getByRole('heading', { name: 'Pilih Template Surat' })).toBeVisible()
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'step-13-mobile-template-modal.png') })
     await page.getByLabel('Tutup modal pemilihan template').click()

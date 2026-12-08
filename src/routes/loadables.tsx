@@ -10,5 +10,8 @@ export const HomePage = loadable(() => import('@/pages/homepage'), {
 export const QuotationPage = loadable(() => import('@/pages/quotation'))
 export const PurchaseOrderPage = loadable(() => import('@/pages/po'))
 export const InvoicePage = loadable(() => import('@/pages/invoice'))
-export const PaymentPage = loadable(() => import('@/pages/buktiBayar'))
+export const PaymentPage = loadable(() => import('@/pages/invoice'))
 export const NotFoundPage = loadable(() => import('@/pages/notFoundPage'))
+export const ManajemenAkunPage = loadable(() => import('@/pages/manajemenAkun'), {
+  fallback: <LoadingFallbackPage />,
+})

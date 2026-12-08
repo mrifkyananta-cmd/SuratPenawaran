@@ -1,18 +1,19 @@
+import { uat } from './uat-credentials'
 import { test, expect } from '@playwright/test'
 import path from 'node:path'
 
-const ARTIFACT_DIR = 'C:/Users/User/.gemini/antigravity-cli/brain/8601560e-d67e-4ce0-a2e1-895f1754d475'
+const ARTIFACT_DIR = 'test-results/audit-artifacts'
 const FIXTURES_DIR = path.resolve('tests/fixtures')
 
 async function loginAdmin(page: any) {
   await page.goto('/')
-  const loginHeading = page.getByRole('heading', { name: 'Masuk ke Luma' })
+  const loginHeading = page.getByRole('heading', { name: 'Masuk ke SKS' })
   await expect(loginHeading).toBeVisible({ timeout: 15000 })
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('AdminLuma#2026')
-  await page.getByRole('button', { name: 'Masuk' }).click()
+  await page.getByLabel('Username').fill(uat.adminUsername)
+  await page.getByLabel('Password').fill(uat.adminPassword)
+  await page.getByRole('form', { name: 'Formulir login' }).getByRole('button', { name: 'Masuk' }).click()
   await expect(page.getByRole('dialog')).toContainText('Berhasil masuk', { timeout: 10000 })
-  await page.getByRole('button', { name: 'Mengerti' }).click()
+  await page.getByRole('button', { name: /^(OK|Mengerti)$/ }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 10000 })
 }
 
@@ -33,15 +34,16 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
 
     // 1. Buka Halaman Surat
     await page.goto('/surat')
-    await expect(page.getByRole('heading', { name: 'Daftar Surat' })).toBeVisible({ timeout: 10000 })
+    await expect(page.getByRole('heading', { name: 'Quotation', exact: true })).toBeVisible({ timeout: 10000 })
 
-    // Verifikasi kedua tombol berbeda di header
+    await page.locator('#btn-create-new-quotation').click()
+    // Template kini dikelola di katalog modal
     const btnTambahTemplate = page.locator('#btn-tambah-template')
-    const btnBuatSurat = page.locator('#btn-create-new-surat')
+    const btnBuatSurat = page.locator('#btn-create-new-quotation')
     await expect(btnTambahTemplate).toBeVisible()
     await expect(btnBuatSurat).toBeVisible()
     await expect(btnTambahTemplate).toContainText('Tambah Template')
-    await expect(btnBuatSurat).toContainText('Buat Surat dari Template')
+    await expect(btnBuatSurat).toContainText('Create New')
 
     await page.screenshot({
       path: path.join(ARTIFACT_DIR, 'step-01-surat-header-two-buttons.png'),
@@ -98,19 +100,20 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
 
     // 6. Verifikasi Tampil di Tab Kategori yang Tepat
     // Template SPB harus ada di 'Semua Kategori'
-    await expect(page.getByRole('heading', { name: templateSpbName })).toBeVisible()
+    await page.locator('#modal-pilih-template [data-category-filter="ALL"]').click()
+    await expect(page.getByRole('heading', { name: templateSpbName }).first()).toBeVisible()
 
     // Klik Tab 'Surat Permintaan Barang' -> harus terlihat
-    await page.getByRole('button', { name: /Surat Permintaan Barang/i }).first().click()
-    await expect(page.getByRole('heading', { name: templateSpbName })).toBeVisible()
+    await page.locator('#modal-pilih-template [data-category-filter="SURAT_PERMINTAAN_BARANG"]').click()
+    await expect(page.getByRole('heading', { name: templateSpbName }).first()).toBeVisible()
 
     // Klik Tab 'Surat Pesanan' -> template SPB TIDAK boleh muncul
-    await page.getByRole('button', { name: /Surat Pesanan/i }).first().click()
-    await expect(page.getByRole('heading', { name: templateSpbName })).not.toBeVisible()
+    await page.locator('#modal-pilih-template [data-category-filter="SURAT_PESANAN"]').click()
+    await expect(page.locator('#modal-pilih-template [data-template-card]', { hasText: templateSpbName })).toHaveCount(0)
 
     // Klik Tab 'Surat Penawaran' -> template SPB TIDAK boleh muncul
-    await page.getByRole('button', { name: /Surat Penawaran/i }).first().click()
-    await expect(page.getByRole('heading', { name: templateSpbName })).not.toBeVisible()
+    await page.locator('#modal-pilih-template [data-category-filter="SURAT_PENAWARAN"]').click()
+    await expect(page.locator('#modal-pilih-template [data-template-card]', { hasText: templateSpbName })).toHaveCount(0)
 
     // 7. Unggah Template Kedua: Surat Penawaran (PDF)
     await btnTambahTemplate.click()
@@ -126,8 +129,8 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     await page.locator('.swal2-confirm').click()
 
     // Verifikasi Template Penawaran muncul di tab Surat Penawaran
-    await page.getByRole('button', { name: /Surat Penawaran/i }).first().click()
-    await expect(page.getByRole('heading', { name: templateQuoteName })).toBeVisible()
+    await page.locator('#modal-pilih-template [data-category-filter="SURAT_PENAWARAN"]').click()
+    await expect(page.getByRole('heading', { name: templateQuoteName }).first()).toBeVisible()
 
     await page.screenshot({
       path: path.join(ARTIFACT_DIR, 'step-05-templates-categorized.png'),
@@ -136,10 +139,13 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
 
     // 8. Uji Persistensi: Reload halaman & verifikasi template tetap ada
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'Daftar Surat' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: templateSpbName })).toBeVisible()
-    await expect(page.getByRole('heading', { name: templateQuoteName })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Quotation', exact: true })).toBeVisible()
+    await page.locator('#btn-create-new-quotation').click()
+    await page.locator('#modal-pilih-template [data-category-filter="ALL"]').click()
+    await expect(page.getByRole('heading', { name: templateSpbName }).first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: templateQuoteName }).first()).toBeVisible()
 
+    await page.getByLabel('Tutup modal pemilihan template').click()
     // 9. Uji Tombol "Buat Surat dari Template" (Modal Katalog)
     await btnBuatSurat.click()
     const catalogModal = page.locator('div[role="dialog"]', {
@@ -147,8 +153,8 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     })
     await expect(catalogModal).toBeVisible()
     // Verifikasi template kustom muncul di katalog
-    await expect(catalogModal.getByRole('heading', { name: templateSpbName })).toBeVisible()
-    await expect(catalogModal.getByRole('heading', { name: templateQuoteName })).toBeVisible()
+    await expect(catalogModal.getByRole('heading', { name: templateSpbName }).first()).toBeVisible()
+    await expect(catalogModal.getByRole('heading', { name: templateQuoteName }).first()).toBeVisible()
 
     await page.screenshot({
       path: path.join(ARTIFACT_DIR, 'step-06-template-catalog-with-custom.png'),
@@ -159,7 +165,8 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     await expect(catalogModal).not.toBeVisible()
 
     // 10. Uji "Gunakan Template" pada Template Kustom SPB
-    const cardSpb = page.locator('.group', { has: page.getByRole('heading', { name: templateSpbName }) })
+    await btnBuatSurat.click()
+    const cardSpb = page.locator('#modal-pilih-template [data-template-card]', { has: page.getByRole('heading', { name: templateSpbName }) })
     await expect(cardSpb).toBeVisible()
     await cardSpb.getByRole('button', { name: /Gunakan/i }).click()
 
@@ -167,7 +174,7 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     await expect(page).toHaveURL(/surat-permintaan-barang.*templateId=/)
     await expect(page.getByRole('heading', { name: 'Surat Permintaan Barang' })).toBeVisible()
     await expect(page.getByText('Template Kustom Aktif')).toBeVisible()
-    await expect(page.getByText(templateSpbName)).toBeVisible()
+    await expect(page.getByText(templateSpbName).first()).toBeVisible()
     await expect(page.getByRole('button', { name: 'Unduh Template Asli' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Unduh Terisi (.DOCX)' })).toBeVisible()
 
@@ -198,20 +205,22 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     // 12. Simpan Dokumen dengan Template Kustom
     await page.locator('#btn-save-document').click()
     await expect(swalModal).toBeVisible({ timeout: 10000 })
-    await expect(swalModal).toContainText('Surat berhasil disimpan')
+    await expect(swalModal).toContainText(/tersimpan|berhasil disimpan/i)
     await page.locator('.swal2-confirm').click()
 
     // 13. Kembali ke Daftar Surat & Hapus Template Kustom
     await page.goto('/surat')
-    await expect(page.getByRole('heading', { name: 'Daftar Surat' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Quotation', exact: true })).toBeVisible()
 
     // Verifikasi surat tersimpan muncul di tabel dokumen
-    await expect(page.getByText(spbNomor)).toBeVisible()
+    await expect(page.getByText(spbNomor).first()).toBeVisible()
 
     // Uji Hapus Template Kustom Quote
-    const cardQuote = page.locator('.group', { has: page.getByRole('heading', { name: templateQuoteName }) })
+    await btnBuatSurat.click()
+    await page.locator('#modal-pilih-template [data-category-filter="ALL"]').click()
+    const cardQuote = page.locator('#modal-pilih-template [data-template-card]', { has: page.getByRole('heading', { name: templateQuoteName }) })
     await expect(cardQuote).toBeVisible()
-    await cardQuote.locator('button[title="Hapus template kustom"]').click()
+    await cardQuote.locator('button[id^="btn-delete-template-"]').click()
 
     // Konfirmasi dialog SweetAlert2
     await expect(swalModal).toBeVisible()
@@ -223,7 +232,7 @@ test.describe('Fitur Upload Template Surat Baru via Choose File', () => {
     await page.locator('.swal2-confirm').click()
 
     // Template quote hilang dari daftar
-    await expect(page.getByRole('heading', { name: templateQuoteName })).not.toBeVisible()
+    await expect(page.locator('#modal-pilih-template [data-template-card]', { hasText: templateQuoteName })).toHaveCount(0)
 
     // 14. Uji Responsif Mobile (390x844)
     await page.setViewportSize({ width: 390, height: 844 })

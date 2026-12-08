@@ -24,6 +24,7 @@ async function renderPages(
 
   const pdfDocument = await pdfjs.getDocument({
     data: new Uint8Array(await pdf.arrayBuffer()),
+    isEvalSupported: false,
   }).promise
 
   try {

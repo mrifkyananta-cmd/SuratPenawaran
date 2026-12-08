@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { X, ArrowRight, FileCheck, Search, Upload, Download, Trash2, type LucideIcon } from 'lucide-react'
 import { LETTER_TEMPLATES, getTemplateMetaForType } from '../templatesData'
 import { getDocumentCategoryStyle } from '@/utils/semanticTokens'
@@ -14,6 +14,7 @@ interface CreateNewSuratModalProps {
   onDeleteTemplate?: (tpl: UploadedTemplateRecord) => void
   initialCategory?: string
   initialSelectedId?: string
+  initialDirection?: 'IN' | 'OUT'
 }
 
 interface BaseModalTemplateItem {
@@ -63,8 +64,10 @@ export default function CreateNewSuratModal({
   onDeleteTemplate,
   initialCategory,
   initialSelectedId,
+  initialDirection,
 }: CreateNewSuratModalProps) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchTerm, setSearchTerm] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('ALL')
   const [selectedId, setSelectedId] = useState<string>(LETTER_TEMPLATES[0].id)
@@ -127,8 +130,10 @@ export default function CreateNewSuratModal({
       }
     })
 
-    return [...builtin, ...custom]
-  }, [uploadedTemplates])
+    return initialDirection === 'IN'
+      ? custom.filter((item) => item.type === 'SURAT_PENAWARAN')
+      : [...builtin, ...custom]
+  }, [uploadedTemplates, initialDirection])
 
   const filteredItems = useMemo(() => {
     return allItems.filter((item) => {
@@ -158,11 +163,16 @@ export default function CreateNewSuratModal({
 
   const handleUseTemplate = (item: ModalTemplateItem) => {
     onClose()
-    if (item.isCustom) {
-      navigate(`/quotation/${item.slug}?mode=new&templateId=${item.id}`)
-    } else {
-      navigate(`/quotation/${item.slug}?mode=new`)
-    }
+    const resumeDraft = new URLSearchParams(location.search).get('resumeDraft') === '1'
+    const params = new URLSearchParams(resumeDraft && item.slug === 'surat-penawaran' ? {} : { mode: 'new' })
+    if (item.isCustom) params.set('templateId', item.id)
+    if (initialDirection) params.set('direction', initialDirection)
+    navigate(`/quotation/${item.slug}?${params.toString()}`)
+  }
+
+  const handleContinueWithoutTemplate = () => {
+    onClose()
+    navigate('/quotation/surat-penawaran?mode=new&direction=IN')
   }
 
   return (
@@ -182,15 +192,27 @@ export default function CreateNewSuratModal({
             </span>
             <div className="min-w-0">
               <h2 id="modal-title" className="text-[1.9rem] font-semibold leading-[1.35] text-[#000000]">
-                Pilih Template Surat
+                {initialDirection === 'IN' ? 'Template Quotation In (Opsional)' : 'Pilih Template Surat'}
               </h2>
               <p className="mt-4 text-[1.35rem] font-normal leading-[1.5] text-[#000000]">
-                Pilih template bawaan resmi atau template kustom untuk membuat dokumen baru.
+                {initialDirection === 'IN'
+                  ? 'Quotation dari pemasok dapat dibuat tanpa template. Anda juga dapat menambahkan template pribadi khusus untuk dokumen ini.'
+                  : 'Pilih template bawaan resmi atau template kustom untuk membuat dokumen baru.'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-10">
+            {initialDirection === 'IN' && (
+              <button
+                type="button"
+                id="btn-continue-without-template"
+                onClick={handleContinueWithoutTemplate}
+                className="inline-flex min-h-[4rem] items-center gap-8 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-16 py-8 text-[1.35rem] font-semibold leading-[1.3] text-[#000000] transition-colors hover:bg-[#F8FAFC]"
+              >
+                Lanjut tanpa template
+              </button>
+            )}
             {onOpenUploadModal && (
               <button
                 type="button"
@@ -201,7 +223,7 @@ export default function CreateNewSuratModal({
                 className="inline-flex min-h-[4rem] items-center gap-8 rounded-xl border border-[#0000FF] bg-[#0000FF] px-16 py-8 text-[1.35rem] font-semibold leading-[1.3] text-white shadow-sm transition-colors hover:bg-[#0000D0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0000FF]"
               >
                 <Upload size={16} className="text-white" />
-                <span>+ Tambah Template</span>
+                <span>{initialDirection === 'IN' ? '+ Tambah Template Quotation In' : '+ Tambah Template'}</span>
               </button>
             )}
 
@@ -217,7 +239,7 @@ export default function CreateNewSuratModal({
         </div>
 
         {/* Filter & Search Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-12 border-b border-[#E2E8F0] bg-[#F8FAFC] px-24 py-16 phones:px-16 phones:py-12">
+        {initialDirection !== 'IN' && <div className="flex flex-wrap items-center justify-between gap-12 border-b border-[#E2E8F0] bg-[#F8FAFC] px-24 py-16 phones:px-16 phones:py-12">
           {/* Search Bar */}
           <div className="relative min-w-[24rem] max-w-[36rem] flex-1 phones:max-w-none">
             <Search size={16} className="pointer-events-none absolute left-12 top-1/2 -translate-y-1/2 text-[#64748B]" />
@@ -262,7 +284,7 @@ export default function CreateNewSuratModal({
               )
             })}
           </div>
-        </div>
+        </div>}
 
         {/* Content Body */}
         <div className="scrollbar grid flex-1 grid-cols-12 gap-20 overflow-y-auto bg-[#F8FAFC] p-24 phones:grid-cols-1 phones:p-16">

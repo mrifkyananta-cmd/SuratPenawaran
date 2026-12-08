@@ -196,3 +196,39 @@ export function validityText(
 ): string {
   return `: ${data.validityDays} ${model.validitySuffix}`
 }
+
+/**
+ * Baris Term and Condition / Persyaratan (opsional):
+ * - Bila termsEnabled === false, kembalikan [] (dikosongkan dari surat).
+ * - Bila termsText sudah didefinisikan:
+ *   - Jika kosong (""), kembalikan [] (dikosongkan dari surat).
+ *   - Jika berisi teks, ubah tiap baris menjadi poin bernomor.
+ * - Bila termsText === undefined (data lama), gunakan termRows bawaan template.
+ */
+export function getTermRows(
+  data: QuotationData,
+  model: TemplateModel,
+): { no: string; text: string }[] {
+  if (data.termsEnabled === false) {
+    return []
+  }
+  if (data.termsText !== undefined) {
+    const rawLines = data.termsText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    if (rawLines.length === 0) {
+      return []
+    }
+    return rawLines.map((line, index) => {
+      const match = /^(\d+[.)]|[-•])\s*(.+)$/.exec(line)
+      if (match) {
+        const cleanedPrefix = match[1].replace(/[.)]/, '')
+        const prefix = /^\d+$/.test(cleanedPrefix) ? `${cleanedPrefix}.` : match[1]
+        return { no: prefix, text: match[2].trim() }
+      }
+      return { no: `${index + 1}.`, text: line }
+    })
+  }
+  return model.termRows
+}

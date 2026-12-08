@@ -1,5 +1,70 @@
 # React + TypeScript + Vite (Luma / Surat Penawaran)
 
+> **Panduan lengkap clone hingga aplikasi berjalan:** lihat bagian di bawah atau buka [docs/PANDUAN_CLONE_DAN_JALANKAN.md](docs/PANDUAN_CLONE_DAN_JALANKAN.md).
+
+## Panduan Cepat Clone & Menjalankan Project
+
+### Prasyarat
+- **Git**
+- **Node.js** (disarankan v18 / v20 LTS) & **npm**
+- **PostgreSQL** (berjalan lokal, default port `5432`)
+
+### 1. Clone Repository
+```powershell
+git clone https://github.com/mrifkyananta-cmd/SuratPenawaran.git
+cd SuratPenawaran
+```
+
+### 2. Install Dependency & Generate Prisma Client
+```powershell
+npm ci
+npm --prefix backend ci
+npm --prefix backend run prisma:generate
+```
+
+### 3. Siapkan Database PostgreSQL & File `.env`
+1. Buat database PostgreSQL kosong bernama `surat_penawaran` (misalnya lewat pgAdmin atau `psql`).
+2. Salin template environment untuk **frontend** dan **backend**:
+   ```powershell
+   Copy-Item .env.example .env
+   Copy-Item backend/.env.example backend/.env
+   ```
+3. Edit `backend/.env` dan sesuaikan minimal variabel berikut:
+   - `DATABASE_URL`: sesuaikan user, password, host, port, dan nama database PostgreSQL lokal, contoh:
+     `DATABASE_URL="postgresql://postgres:password_anda@127.0.0.1:5432/surat_penawaran?schema=public"`
+   - `AUTH_SECRET`: isi string acak minimal 32 karakter.
+   - `AUTH_ADMIN_USERNAME` & `AUTH_ADMIN_PASSWORD`: username dan password akun Admin (minimal 8 karakter; akun otomatis dibuat di database saat backend pertama kali dijalankan).
+   - `AUTH_STAFF_USERNAME` & `AUTH_STAFF_PASSWORD` *(opsional)*: akun Staf operasional.
+   - `PAYMENT_VERIFICATION_TOKEN`: kata sandi/token rahasia untuk verifikasi pembayaran.
+4. Pastikan `.env` di root berisi `VITE_API_BASE_URL='http://localhost:3001'`.
+
+### 4. Jalankan Migrasi Database
+```powershell
+cd backend
+npx prisma migrate deploy
+cd ..
+```
+*(Opsional)* Uji koneksi database sebelum menjalankan server:
+```powershell
+node --env-file=backend/.env backend/scripts/test-db-connection.cjs
+```
+Jika berhasil, terminal akan menampilkan `DB OK`.
+
+### 5. Jalankan Backend & Frontend (2 Terminal Terpisah)
+- **Terminal 1 — Backend (`http://localhost:3001`):**
+  ```powershell
+  npm --prefix backend run dev
+  ```
+- **Terminal 2 — Frontend (`http://localhost:5173`):**
+  ```powershell
+  npm run dev
+  ```
+
+### 6. Buka Aplikasi di Browser
+Buka **`http://localhost:5173/`** lalu login menggunakan `AUTH_ADMIN_USERNAME` dan `AUTH_ADMIN_PASSWORD` yang telah diatur di `backend/.env`.
+
+---
+
 ## Menjalankan Luma dan membuat Surat Penawaran
 
 Pasang Node.js dan npm, lalu jalankan di folder proyek:
@@ -85,3 +150,7 @@ npx prisma migrate deploy
   ```powershell
   npx playwright test --project=chromium
   ```
+
+Untuk menjalankan Chromium pada database UAT lokal, gunakan `node scripts/test-proposal.cjs`. Runner menyiapkan identitas admin dan staf khusus pengujian serta kode verifikasi sementara. Untuk Playwright yang mengakses server uji yang sudah berjalan, sediakan `E2E_USERNAME`, `E2E_PASSWORD`, `E2E_STAFF_USERNAME`, `E2E_STAFF_PASSWORD`, dan `E2E_PAYMENT_TOKEN` yang sesuai dengan server tersebut.
+
+Mode demo `node scripts/test-proposal.cjs --serve` memerlukan kata sandi admin, kata sandi staf, dan kode verifikasi UAT melalui variabel di atas. Nama akun demo bawaan adalah `uat-admin` dan `uat-staff`. Gunakan nilai khusus demo dari pengelola lingkungan uji. Simpan nilai tersebut di luar Git.

@@ -29,7 +29,7 @@ export default function Header({ onMenuClick }: { onMenuClick: () => void }) {
           ) : (
             <>
               <img src="/favicon/logo.png" alt="" className="h-[3.8rem] w-[3.8rem] shrink-0 object-contain" />
-              <span className="truncate text-[2rem] font-semibold uppercase tracking-[0.1em] text-[#000000]">Luma</span>
+              <span className="truncate text-[2rem] font-semibold uppercase tracking-[0.1em] text-[#000000]">SKS</span>
             </>
           )}
         </button>

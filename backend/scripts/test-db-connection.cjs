@@ -1,0 +1,8 @@
+const path = require('path')
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') })
+const { PrismaClient } = require('../generated/prisma')
+const p = new PrismaClient()
+p.$queryRawUnsafe('SELECT 1')
+  .then(() => { console.log('DB OK') })
+  .catch(e => { console.error('DB Error:', e.message); process.exit(1) })
+  .finally(() => p.$disconnect())
