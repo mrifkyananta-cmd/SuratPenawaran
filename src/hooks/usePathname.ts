@@ -30,19 +30,3 @@ export const usePathname = () => {
     fourthPathname,
   }
 }
-
-/**
- * Function to extract the path segments from a given URL, excluding the leading slash.
- *
- * @param {string} url - The URL string to extract path segments from.
- * @returns {string} - A string containing the path segments after the first slash.
- */
-export function getPaths(url: string) {
-  // Splitting the URL by '/' and excluding the first empty part
-  const parts = url?.split('/')
-
-  // Joining the remaining parts after the first segment and returning them as a string
-  const result = parts?.slice(1)?.join('/')
-
-  return result
-}
