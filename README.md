@@ -9,11 +9,9 @@
 - **Node.js** (disarankan v18 / v20 LTS) & **npm**
 - **PostgreSQL** (berjalan lokal, default port `5432`)
 
-### 1. Clone Repository (Gunakan Branch `cleanup/audit-kode`)
-> **Penting:** Kode terbaru hasil audit dan perbaikan berada di branch **`cleanup/audit-kode`**. Pastikan clone langsung ke branch tersebut:
-
+### 1. Clone Repository
 ```powershell
-git clone -b cleanup/audit-kode https://github.com/mrifkyananta-cmd/SuratPenawaran.git
+git clone https://github.com/mrifkyananta-cmd/SuratPenawaran.git
 cd SuratPenawaran
 ```
 

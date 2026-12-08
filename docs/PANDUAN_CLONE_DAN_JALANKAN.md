@@ -16,17 +16,9 @@ Pastikan software berikut sudah terpasang di laptop:
 
 ## 2. Clone Repository
 
-> **Penting:** Perubahan terbaru berada di branch **`cleanup/audit-kode`** (bukan `main`). Gunakan opsi `-b cleanup/audit-kode` saat clone.
-
 ```powershell
-git clone -b cleanup/audit-kode https://github.com/mrifkyananta-cmd/SuratPenawaran.git
+git clone https://github.com/mrifkyananta-cmd/SuratPenawaran.git
 cd SuratPenawaran
-```
-
-Jika sudah terlanjur clone tanpa `-b`, pindah branch dengan:
-```powershell
-git fetch origin
-git checkout cleanup/audit-kode
 ```
 
 ---
