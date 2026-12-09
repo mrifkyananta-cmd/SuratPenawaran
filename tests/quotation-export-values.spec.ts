@@ -1,9 +1,7 @@
 import { uat } from './uat-credentials'
 import { test, expect } from '@playwright/test'
-import { createRequire } from 'node:module'
 import { readFile } from 'node:fs/promises'
-const require = createRequire(import.meta.url)
-const pdfjs = require('pdfjs-dist/legacy/build/pdf.js')
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 test('PDF quotation mempertahankan diskon dan pajak persen', async ({ page, request }) => {
   test.setTimeout(90000)
@@ -34,7 +32,7 @@ test('PDF quotation mempertahankan diskon dan pajak persen', async ({ page, requ
     let text = ''
     for (let i = 1; i <= pdf.numPages; i++) {
       const content = await (await pdf.getPage(i)).getTextContent()
-      text += content.items.map((item: { str: string }) => item.str).join(' ')
+      text += content.items.map((item) => 'str' in item ? item.str : '').join(' ')
     }
     expect(text).toContain('5.439.000')
     expect(text).toContain('539.000')
